@@ -11,3 +11,15 @@
 - **Context:** The Phase 1 audit requires evidence that the Election Safety checker can detect an injected split-leader state.
 - **Choice:** The simulator exposes a static checker that accepts a list of `(nodeId, term)` leaders. Production simulation calls the same checker on real node state.
 - **Consequences:** The test can deliberately inject two leaders in one term without adding mutable production state or weakening normal invariant checks.
+
+## ADR-0003: WAL Record Format
+
+- **Context:** Crash recovery needs exact term, vote, and log recovery with torn-tail detection.
+- **Choice:** Use length-prefixed records, CRC32 payload checksums, and fsync after every append. A record stores either metadata or the complete logical log.
+- **Consequences:** Writes are simple and recoverable, but replacing the complete log is not optimized for high-throughput workloads.
+
+## ADR-0004: Dedupe in Replicated State
+
+- **Context:** Retries must be applied exactly once even after leadership changes.
+- **Choice:** Store `(clientId, seq, result)` in the KV state machine and snapshot it with key data.
+- **Consequences:** Dedupe is node-state data, not leader-local cache state.

@@ -2,7 +2,7 @@
 
 - [x] Phase 0: Gradle skeleton and CI
 - [x] Phase 1: Core interfaces and leader election (phase-audit gates 1-5 passed)
-- [ ] Phase 2: Log replication, persistence, and KV state machine
+- [x] Phase 2: Log replication, persistence, and KV state machine
 - [ ] Phase 3: Client semantics and real cluster
 - [ ] Phase 4: Snapshots and resilience
 - [ ] Phase 5: Linearizability checker and mutation suite

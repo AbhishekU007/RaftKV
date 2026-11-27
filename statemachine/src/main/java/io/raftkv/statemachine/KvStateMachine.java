@@ -1,0 +1,83 @@
+package io.raftkv.statemachine;
+
+import io.raftkv.core.LogEntry;
+import io.raftkv.core.StateMachine;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/** Replicated KV state machine with a dedupe table included in snapshot state. */
+public final class KvStateMachine implements StateMachine {
+    public record DedupeEntry(long seq, String result) {}
+    public record CasResult(boolean success, String value) {}
+
+    private final Map<String, String> data = new LinkedHashMap<>();
+    private final Map<String, DedupeEntry> dedupe = new LinkedHashMap<>();
+
+    @Override
+    public void apply(LogEntry entry) {
+        if ("NOOP".equals(entry.command())) return;
+        KvCommand command = KvCommand.decode(entry.command());
+        if (command.clientId() != null && !command.clientId().isEmpty()) {
+            DedupeEntry previous = dedupe.get(command.clientId());
+            if (previous != null && previous.seq() >= command.seq()) return;
+        }
+
+        String result = "";
+        switch (command.op()) {
+            case PUT -> {
+                data.put(command.key(), command.value());
+                result = "OK";
+            }
+            case DELETE -> {
+                data.remove(command.key());
+                result = "OK";
+            }
+            case CAS -> {
+                String current = data.get(command.key());
+                boolean success = Objects.equals(current, command.expected());
+                if (success) data.put(command.key(), command.value());
+                result = success ? "OK:" + command.value() : "FAIL:" + current;
+            }
+            case GET -> result = data.getOrDefault(command.key(), "");
+        }
+        if (command.clientId() != null && !command.clientId().isEmpty()) {
+            dedupe.put(command.clientId(), new DedupeEntry(command.seq(), result));
+        }
+    }
+
+    public String get(String key) { return data.get(key); }
+    public Map<String, String> data() { return Map.copyOf(data); }
+    public Map<String, DedupeEntry> dedupe() { return Map.copyOf(dedupe); }
+
+    public void restore(String snapshot) {
+        data.clear();
+        dedupe.clear();
+        if (snapshot == null || snapshot.isBlank()) return;
+        for (String line : snapshot.split("\n")) {
+            if (line.startsWith("D|")) {
+                String[] fields = line.split("\\|", 4);
+                dedupe.put(fields[1], new DedupeEntry(
+                    Long.parseLong(fields[2]), fields[3]));
+            } else if (line.startsWith("K|")) {
+                String[] fields = line.split("\\|", 3);
+                data.put(fields[1], fields[2]);
+            }
+        }
+    }
+
+    public String snapshot() {
+        StringBuilder output = new StringBuilder();
+        for (var entry : data.entrySet()) {
+            output.append("K|").append(entry.getKey()).append('|')
+                .append(entry.getValue()).append('\n');
+        }
+        for (var entry : dedupe.entrySet()) {
+            output.append("D|").append(entry.getKey()).append('|')
+                .append(entry.getValue().seq()).append('|')
+                .append(entry.getValue().result()).append('\n');
+        }
+        return output.toString();
+    }
+}

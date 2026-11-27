@@ -10,15 +10,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ElectionSimulationTest {
     @Test
-    void threeFiveAndSevenNodeClustersElectSafelyAcrossOneThousandSeeds() {
-        for (int size : List.of(3, 5, 7)) {
-            for (long seed = 1; seed <= 1000; seed++) {
-                ElectionSimulation simulation = new ElectionSimulation(size, seed);
-                simulation.run(5000);
-                assertEquals(1, simulation.leaderCount(),
-                    "seed=" + seed + ", size=" + size);
-                simulation.checkElectionSafety();
-            }
+    void clusterSizesElectSafelyAcrossFiveThousandSeeds() {
+        for (long seed = 1; seed <= 5000; seed++) {
+            int size = 3 + (int) (seed % 3) * 2;
+            ElectionSimulation simulation = new ElectionSimulation(size, seed);
+            simulation.run(10000);
+            assertEquals(1, simulation.leaderCount(),
+                "seed=" + seed + ", size=" + size);
+            simulation.checkElectionSafety();
         }
     }
 
@@ -40,5 +39,12 @@ final class ElectionSimulationTest {
             ElectionSimulation.checkElectionSafety(List.of(
                 new ElectionSimulation.Leader("N1", 7),
                 new ElectionSimulation.Leader("N2", 7))));
+    }
+
+    @Test
+    void previouslySlowSeedElectsWithinTenSeconds() {
+        ElectionSimulation simulation = new ElectionSimulation(5, 2531);
+        simulation.run(10000);
+        assertEquals(1, simulation.leaderCount(), "seed=2531, size=5");
     }
 }

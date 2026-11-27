@@ -35,6 +35,9 @@ public final class RaftNode {
     private final Set<String> voteVoters = new HashSet<>();
     private final Map<String, Long> nextIndex = new HashMap<>();
     private final Map<String, Long> matchIndex = new HashMap<>();
+    private StateMachine stateMachine;
+    private long commitIndex;
+    private long lastApplied;
 
     /** Creates an event-driven node that owns the supplied interfaces. */
     public RaftNode(String nodeId, Set<String> peers, Clock clock, Transport transport,
@@ -50,6 +53,13 @@ public final class RaftNode {
         resetElectionTimer();
     }
 
+    /** Attaches a replicated state machine; applying it never changes raft-core I/O ownership. */
+    public RaftNode attachStateMachine(StateMachine stateMachine) {
+        this.stateMachine = stateMachine;
+        applyCommittedEntries();
+        return this;
+    }
+
     public String nodeId() { return nodeId; }
     public Role role() { return role; }
     public long currentTerm() { return currentTerm; }
@@ -57,13 +67,26 @@ public final class RaftNode {
     public String votedFor() { return votedFor; }
     /** Returns the logical election deadline for status and deterministic test checks. */
     public long electionDeadlineMillis() { return electionDeadline; }
+    public List<LogEntry> log() { return storage.log(); }
+    public long commitIndex() { return commitIndex; }
+    public long lastApplied() { return lastApplied; }
+
+    /** Appends a client command locally and replicates it after the node becomes leader. */
+    public boolean propose(String command) {
+        if (role != Role.LEADER) return false;
+        List<LogEntry> entries = new java.util.ArrayList<>(storage.log());
+        entries.add(new LogEntry(currentTerm, command));
+        storage.replaceLog(entries);
+        broadcastAppendEntries();
+        return true;
+    }
 
     /** Processes one timer tick or an externally injected election deadline. */
     public void onTick() {
         long now = clock.millis();
         if (role == Role.LEADER) {
             if (now >= heartbeatDeadline) {
-                broadcast(new AppendEntries(currentTerm, nodeId, lastLogIndex(), lastLogTerm(), List.of(), lastAppliedIndex()));
+                broadcastAppendEntries();
                 heartbeatDeadline = now + 50;
             }
             return;
@@ -109,7 +132,8 @@ public final class RaftNode {
         resetElectionTimer();
     }
 
-    private void startElection() {
+    /** Starts a real election and is public for event-loop and test integration. */
+    public void startElection() {
         role = Role.CANDIDATE;
         currentTerm++;
         votedFor = nodeId;
@@ -157,8 +181,12 @@ public final class RaftNode {
             nextIndex.put(peer, lastLogIndex() + 1);
             matchIndex.put(peer, 0L);
         }
+        List<LogEntry> entries = new java.util.ArrayList<>(storage.log());
+        entries.add(new LogEntry(currentTerm, "NOOP"));
+        storage.replaceLog(entries);
+        matchIndex.put(nodeId, lastLogIndex());
         heartbeatDeadline = 0;
-        onTick();
+        broadcastAppendEntries();
     }
 
     private void handleAppendEntries(String from, AppendEntries request) {
@@ -171,13 +199,60 @@ public final class RaftNode {
         leaderId = from;
         if (role != Role.FOLLOWER) role = Role.FOLLOWER;
         resetElectionTimer();
+
+        if (!matchesPrev(request.prevLogIndex(), request.prevLogTerm())) {
+            transport.send(nodeId, from, conflictReply(request.prevLogIndex()));
+            return;
+        }
+
+        List<LogEntry> local = new java.util.ArrayList<>(storage.log());
+        boolean changed = false;
+        for (int i = 0; i < request.entries().size(); i++) {
+            long index = request.prevLogIndex() + i + 1;
+            LogEntry incoming = request.entries().get(i);
+            if (index <= local.size()) {
+                LogEntry existing = local.get((int) index - 1);
+                if (existing.term() != incoming.term() || !existing.command().equals(incoming.command())) {
+                    while (local.size() >= index) local.remove(local.size() - 1);
+                    changed = true;
+                } else {
+                    continue;
+                }
+            }
+            local.add(incoming);
+            changed = true;
+        }
+        if (changed) storage.replaceLog(local);
+        if (request.leaderCommit() > commitIndex) {
+            commitIndex = Math.min(request.leaderCommit(), storage.log().size());
+            applyCommittedEntries();
+        }
         transport.send(nodeId, from,
-            new AppendEntriesReply(currentTerm, nodeId, true, 0, 0));
+            new AppendEntriesReply(currentTerm, nodeId, true,
+                request.prevLogIndex() + request.entries().size(), 0));
     }
 
     private void handleAppendEntriesReply(AppendEntriesReply reply) {
         if (reply.term() > currentTerm) {
             stepDown(reply.term(), null);
+            return;
+        }
+        if (role != Role.LEADER || reply.term() != currentTerm) return;
+        String follower = reply.followerId();
+        if (reply.success()) {
+            nextIndex.put(follower, reply.conflictIndex());
+            matchIndex.put(follower, reply.conflictIndex());
+            advanceCommitIndex();
+        } else {
+            long next = nextIndex.getOrDefault(follower, 1L);
+            if (reply.conflictTerm() > 0) {
+                long first = firstIndexOfTerm(reply.conflictTerm());
+                next = first > 0 ? first : reply.conflictIndex();
+            } else {
+                next = Math.max(1, reply.conflictIndex());
+            }
+            nextIndex.put(follower, next);
+            broadcastAppendEntries();
         }
     }
 
@@ -198,6 +273,73 @@ public final class RaftNode {
 
     private void broadcast(Object message) {
         for (String peer : peers) transport.send(nodeId, peer, message);
+    }
+
+    /** Sends the follower's next expected suffix; this is bounded by one AppendEntries batch. */
+    private void broadcastAppendEntries() {
+        if (role != Role.LEADER) return;
+        for (String peer : peers) {
+            long next = nextIndex.getOrDefault(peer, lastLogIndex() + 1);
+            long prev = Math.max(0, next - 1);
+            long prevTerm = prev == 0 ? 0 : storage.log().get((int) prev - 1).term();
+            long from = Math.min(next, lastLogIndex() + 1);
+            int fromOffset = (int) (from - 1);
+            int endOffset = Math.min(storage.log().size(), fromOffset + 256);
+            List<LogEntry> entries = storage.log().subList(
+                Math.max(0, fromOffset), Math.max(0, endOffset));
+            transport.send(nodeId, peer, new AppendEntries(
+                currentTerm, nodeId, prev, prevTerm, entries, commitIndex));
+        }
+    }
+
+    private boolean matchesPrev(long prevIndex, long prevTerm) {
+        if (prevIndex == 0) return true;
+        if (prevIndex > storage.log().size()) return false;
+        return storage.log().get((int) prevIndex - 1).term() == prevTerm;
+    }
+
+    private AppendEntriesReply conflictReply(long prevIndex) {
+        if (prevIndex > storage.log().size()) {
+            return new AppendEntriesReply(
+                currentTerm, nodeId, false, 0, storage.log().size() + 1);
+        }
+        long conflictingTerm = storage.log().get((int) prevIndex - 1).term();
+        long first = firstIndexOfTerm(conflictingTerm);
+        return new AppendEntriesReply(
+            currentTerm, nodeId, false, conflictingTerm, first);
+    }
+
+    private long firstIndexOfTerm(long term) {
+        List<LogEntry> entries = storage.log();
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i).term() == term) return i + 1;
+        }
+        return 0;
+    }
+
+    private void advanceCommitIndex() {
+        int size = storage.log().size();
+        for (int index = size; index > commitIndex; index--) {
+            if (storage.log().get(index - 1).term() != currentTerm) continue;
+            int replicated = 0;
+            for (long match : matchIndex.values()) {
+                if (match >= index) replicated++;
+            }
+            if (replicated >= quorum()) {
+                commitIndex = index;
+                applyCommittedEntries();
+                return;
+            }
+        }
+    }
+
+    private void applyCommittedEntries() {
+        if (stateMachine == null) return;
+        List<LogEntry> entries = storage.log();
+        while (lastApplied < commitIndex) {
+            lastApplied++;
+            stateMachine.apply(entries.get((int) lastApplied - 1));
+        }
     }
 
     private boolean isUpToDate(long candidateIndex, long candidateTerm) {

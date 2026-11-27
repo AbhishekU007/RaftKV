@@ -2,6 +2,7 @@ package io.raftkv.core;
 
 import io.raftkv.core.MessageTypes.RequestVote;
 import io.raftkv.core.MessageTypes.RequestVoteReply;
+import io.raftkv.core.MessageTypes.AppendEntriesReply;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -108,6 +109,35 @@ final class RaftElectionTest {
         node.onMessage("N2", new RequestVote(5, "N2", 2, 3));
 
         assertFalse(((RequestVoteReply) transport.replies.get(0)).voteGranted());
+    }
+
+    @Test
+    void figureEightOldTermEntryOnMajorityIsNotCommitted() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        storage.persistTermAndVote(1, null);
+        storage.replaceLog(List.of(new LogEntry(1, "old-term-entry")));
+        RaftNode node = new RaftNode("N1", Set.of("N2", "N3"), clock,
+            transport, storage, bound -> 0);
+
+        node.startElection();
+        node.onMessage("N2", new RequestVoteReply(2, "N2", true));
+        node.onMessage("N3", new RequestVoteReply(2, "N3", true));
+        assertEquals(RaftNode.Role.LEADER, node.role());
+
+        node.onMessage("N2", new AppendEntriesReply(2, "N2", true, 0, 1));
+        node.onMessage("N3", new AppendEntriesReply(2, "N3", true, 0, 1));
+
+        assertEquals(0, node.commitIndex(),
+            "old-term entry must not be committed by majority alone");
+
+        assertTrue(node.propose("current-term-entry"));
+        node.onMessage("N2", new AppendEntriesReply(2, "N2", true, 0, 3));
+        node.onMessage("N3", new AppendEntriesReply(2, "N3", true, 0, 3));
+
+        assertEquals(3, node.commitIndex(),
+            "committing a current-term entry may indirectly commit prior entries");
     }
 
     private static final class TestClock implements Clock {
