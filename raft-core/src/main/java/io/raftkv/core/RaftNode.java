@@ -15,7 +15,7 @@ import java.util.Set;
  * Election rules follow Raft Figure 2.
  */
 public final class RaftNode {
-    public enum Role { FOLLOWER, CANDIDATE, LEADER }
+    public enum Role { FOLLOWER, CANDIDATE, LEADER, STOPPED }
 
     private final String nodeId;
     private final Set<String> peers;
@@ -76,13 +76,14 @@ public final class RaftNode {
         if (role != Role.LEADER) return false;
         List<LogEntry> entries = new java.util.ArrayList<>(storage.log());
         entries.add(new LogEntry(currentTerm, command));
-        storage.replaceLog(entries);
+        if (!replaceLog(entries)) return false;
         broadcastAppendEntries();
         return true;
     }
 
     /** Processes one timer tick or an externally injected election deadline. */
     public void onTick() {
+        if (role == Role.STOPPED) return;
         long now = clock.millis();
         if (role == Role.LEADER) {
             if (now >= heartbeatDeadline) {
@@ -137,7 +138,7 @@ public final class RaftNode {
         role = Role.CANDIDATE;
         currentTerm++;
         votedFor = nodeId;
-        storage.persistTermAndVote(currentTerm, votedFor);
+        if (!persistTermAndVote(currentTerm, votedFor)) return;
         voteVoters.clear();
         voteVoters.add(nodeId);
         leaderId = null;
@@ -156,7 +157,7 @@ public final class RaftNode {
             && isUpToDate(request.lastLogIndex(), request.lastLogTerm());
         if (granted) {
             votedFor = from;
-            storage.persistTermAndVote(currentTerm, votedFor);
+            if (!persistTermAndVote(currentTerm, votedFor)) return;
             resetElectionTimer();
         }
         transport.send(nodeId, from, new RequestVoteReply(currentTerm, nodeId, granted));
@@ -183,7 +184,7 @@ public final class RaftNode {
         }
         List<LogEntry> entries = new java.util.ArrayList<>(storage.log());
         entries.add(new LogEntry(currentTerm, "NOOP"));
-        storage.replaceLog(entries);
+        if (!replaceLog(entries)) return;
         matchIndex.put(nodeId, lastLogIndex());
         heartbeatDeadline = 0;
         broadcastAppendEntries();
@@ -222,7 +223,7 @@ public final class RaftNode {
             local.add(incoming);
             changed = true;
         }
-        if (changed) storage.replaceLog(local);
+        if (changed && !replaceLog(local)) return;
         if (request.leaderCommit() > commitIndex) {
             commitIndex = Math.min(request.leaderCommit(), storage.log().size());
             applyCommittedEntries();
@@ -265,10 +266,36 @@ public final class RaftNode {
     private void stepDown(long term, String newLeaderId) {
         currentTerm = term;
         votedFor = null;
-        storage.persistTermAndVote(currentTerm, votedFor);
+        if (!persistTermAndVote(currentTerm, votedFor)) return;
         role = Role.FOLLOWER;
         leaderId = newLeaderId;
         resetElectionTimer();
+    }
+
+    private boolean persistTermAndVote(long term, String vote) {
+        try {
+            storage.persistTermAndVote(term, vote);
+            return true;
+        } catch (RuntimeException e) {
+            stopAfterPersistenceFailure(e);
+            return false;
+        }
+    }
+
+    private boolean replaceLog(List<LogEntry> entries) {
+        try {
+            storage.replaceLog(entries);
+            return true;
+        } catch (RuntimeException e) {
+            stopAfterPersistenceFailure(e);
+            return false;
+        }
+    }
+
+    private void stopAfterPersistenceFailure(RuntimeException failure) {
+        role = Role.STOPPED;
+        leaderId = null;
+        electionDeadline = Long.MAX_VALUE;
     }
 
     private void broadcast(Object message) {

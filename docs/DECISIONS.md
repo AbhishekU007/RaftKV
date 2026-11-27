@@ -23,3 +23,9 @@
 - **Context:** Retries must be applied exactly once even after leadership changes.
 - **Choice:** Store `(clientId, seq, result)` in the KV state machine and snapshot it with key data.
 - **Consequences:** Dedupe is node-state data, not leader-local cache state.
+
+## ADR-0005: Whole-Log-Rewrite WAL
+
+- **Context:** Phase 2 needs crash recovery and torn-tail safety without introducing a competing storage dependency.
+- **Choice:** `replaceLog(List<LogEntry>)` appends one complete logical log snapshot as a record rather than appending only incremental entries.
+- **Consequences:** Recovery is simple and tests exact log replacement, but disk writes become O(log size), and this is a known Phase 2 limitation to replace with incremental bounded WAL batches before performance work.

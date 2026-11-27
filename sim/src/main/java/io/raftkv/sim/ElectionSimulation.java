@@ -42,14 +42,22 @@ public final class ElectionSimulation {
         for (long until = clock.millis() + milliseconds; clock.millis() < until;) {
             clock.advance(1);
             for (RaftNode node : nodes.values()) {
-                if (!transport.isDown(node.nodeId())) node.onTick();
+                if (!transport.isDown(node.nodeId())) {
+                    RaftNode.Role beforeRole = node.role();
+                    long beforeTerm = node.currentTerm();
+                    node.onTick();
+                    recordTransition(node, beforeRole, beforeTerm);
+                }
             }
             checkAllInvariants();
             SimulatedTransport.Envelope envelope;
             while ((envelope = transport.poll(clock.millis())) != null) {
                 RaftNode target = nodes.get(envelope.to());
                 if (!transport.isDown(envelope.to())) {
+                    RaftNode.Role beforeRole = target.role();
+                    long beforeTerm = target.currentTerm();
                     target.onMessage(envelope.from(), envelope.message());
+                    recordTransition(target, beforeRole, beforeTerm);
                     eventLog.add(envelope.deliverAt() + ":" + envelope.from() + "->" + envelope.to()
                         + ":" + envelope.message().getClass().getSimpleName());
                 }
@@ -80,6 +88,53 @@ public final class ElectionSimulation {
         }
     }
 
+    /** Injectable Log Matching check for a pair of deliberately corrupted logs. */
+    public static void checkLogMatching(List<List<io.raftkv.core.LogEntry>> logs) {
+        for (int i = 0; i < logs.size(); i++) {
+            for (int j = i + 1; j < logs.size(); j++) {
+                List<io.raftkv.core.LogEntry> left = logs.get(i);
+                List<io.raftkv.core.LogEntry> right = logs.get(j);
+                int limit = Math.min(left.size(), right.size());
+                for (int index = 0; index < limit; index++) {
+                    if (left.get(index).term() == right.get(index).term()) {
+                        for (int prefix = 0; prefix <= index; prefix++) {
+                            if (!left.get(prefix).equals(right.get(prefix))) {
+                                throw new InvariantViolation("Log Matching",
+                                    "same index and term have different prefixes");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public record LeaderSnapshot(String nodeId, long term, long commitIndex,
+                                 List<io.raftkv.core.LogEntry> log, boolean isLeader) {}
+
+    /** Injectable Leader Completeness check for a later leader missing a committed entry. */
+    public static void checkLeaderCompleteness(List<LeaderSnapshot> snapshots) {
+        Map<Long, io.raftkv.core.LogEntry> committed = new HashMap<>();
+        for (LeaderSnapshot snapshot : snapshots) {
+            for (int index = 1; index <= snapshot.commitIndex(); index++) {
+                if (index <= snapshot.log().size()) {
+                    committed.putIfAbsent((long) index, snapshot.log().get(index - 1));
+                }
+            }
+        }
+        for (LeaderSnapshot snapshot : snapshots) {
+            for (var entry : committed.entrySet()) {
+                long index = entry.getKey();
+                if (!snapshot.isLeader()) continue;
+                if (index > snapshot.log().size()
+                    || !entry.getValue().equals(snapshot.log().get((int) index - 1))) {
+                    throw new InvariantViolation("Leader Completeness",
+                        "leader " + snapshot.nodeId() + " lacks committed index " + index);
+                }
+            }
+        }
+    }
+
     /** Checks every Raft invariant after every simulated tick or delivered message. */
     public void checkAllInvariants() {
         checkElectionSafety();
@@ -87,6 +142,28 @@ public final class ElectionSimulation {
         checkLogMatching();
         checkLeaderCompleteness();
         checkStateMachineSafety();
+    }
+
+    private void recordTransition(RaftNode node, RaftNode.Role beforeRole, long beforeTerm) {
+        if (beforeRole != node.role() || beforeTerm != node.currentTerm()) {
+            eventLog.add(clock.millis() + ":transition:" + node.nodeId() + ":"
+                + beforeRole + "->" + node.role() + ":term " + beforeTerm + "->"
+                + node.currentTerm());
+        }
+    }
+
+    public long electionMessageCount() {
+        return eventLog.stream()
+            .filter(line -> line.endsWith(":RequestVote") || line.endsWith(":PreVote")
+                || line.contains(":RequestVoteReply") || line.contains(":PreVoteReply"))
+            .count();
+    }
+
+    public long leaderElectionCount() {
+        return eventLog.stream()
+            .filter(line -> line.contains(":transition:")
+                && line.contains("->LEADER"))
+            .count();
     }
 
     private void checkLeaderAppendOnly() {
@@ -116,46 +193,18 @@ public final class ElectionSimulation {
         List<RaftNode> active = nodes.values().stream()
             .filter(node -> !transport.isDown(node.nodeId()))
             .toList();
-        for (int i = 0; i < active.size(); i++) {
-            for (int j = i + 1; j < active.size(); j++) {
-                List<io.raftkv.core.LogEntry> left = active.get(i).log();
-                List<io.raftkv.core.LogEntry> right = active.get(j).log();
-                int limit = Math.min(left.size(), right.size());
-                for (int index = 0; index < limit; index++) {
-                    io.raftkv.core.LogEntry a = left.get(index);
-                    io.raftkv.core.LogEntry b = right.get(index);
-                    if (a.term() != b.term()) continue;
-                    for (int prefix = 0; prefix <= index; prefix++) {
-                        if (!left.get(prefix).equals(right.get(prefix))) {
-                            throw new InvariantViolation("Log Matching",
-                                "same index and term has different prefixes at index "
-                                    + (index + 1));
-                        }
-                    }
-                }
-            }
-        }
+        checkLogMatching(active.stream().map(RaftNode::log).toList());
     }
 
     private void checkLeaderCompleteness() {
+        List<LeaderSnapshot> snapshots = new ArrayList<>();
         for (RaftNode node : nodes.values()) {
-            if (transport.isDown(node.nodeId()) || node.commitIndex() == 0) continue;
-            for (int index = 1; index <= node.commitIndex(); index++) {
-                committedEntries.putIfAbsent((long) index,
-                    node.log().get(index - 1));
-            }
+            if (transport.isDown(node.nodeId())) continue;
+            snapshots.add(new LeaderSnapshot(
+                node.nodeId(), node.currentTerm(), node.commitIndex(), node.log(),
+                node.role() == RaftNode.Role.LEADER));
         }
-        for (RaftNode node : nodes.values()) {
-            if (transport.isDown(node.nodeId()) || node.role() != RaftNode.Role.LEADER) continue;
-            for (var committed : committedEntries.entrySet()) {
-                long index = committed.getKey();
-                if (index > node.log().size()
-                    || !committed.getValue().equals(node.log().get((int) index - 1))) {
-                    throw new InvariantViolation("Leader Completeness",
-                        "later leader " + node.nodeId() + " lacks committed index " + index);
-                }
-            }
-        }
+        checkLeaderCompleteness(snapshots);
     }
 
     private void checkStateMachineSafety() {

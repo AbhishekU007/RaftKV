@@ -112,6 +112,37 @@ final class RaftElectionTest {
     }
 
     @Test
+    void walFailureStopsNodeAndDoesNotSendRequestVoteReply() {
+        TestClock clock = new TestClock();
+        ThrowingStorage storage = new ThrowingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+            bound -> 0);
+
+        node.onMessage("N2", new RequestVote(1, "N2", 0, 0));
+
+        assertEquals(RaftNode.Role.STOPPED, node.role());
+        assertTrue(transport.replies.isEmpty(),
+            "a dependent RPC reply must not be sent after persistence failure");
+    }
+
+    @Test
+    void appendWalFailureStopsNodeAndDoesNotSendAppendReply() {
+        TestClock clock = new TestClock();
+        ThrowingLogStorage storage = new ThrowingLogStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+            bound -> 0);
+
+        node.onMessage("N2", new MessageTypes.AppendEntries(
+            1, "N2", 0, 0, List.of(new LogEntry(1, "PUT|k|v")), 0));
+
+        assertEquals(RaftNode.Role.STOPPED, node.role());
+        assertTrue(transport.replies.isEmpty(),
+            "AppendEntries success must not be sent after log persistence failure");
+    }
+
+    @Test
     void figureEightOldTermEntryOnMajorityIsNotCommitted() {
         TestClock clock = new TestClock();
         RecordingStorage storage = new RecordingStorage();
@@ -164,5 +195,28 @@ final class RaftElectionTest {
     private static final class RecordingTransport implements Transport {
         final List<Object> replies = new ArrayList<>();
         @Override public void send(String from, String to, Object message) { replies.add(message); }
+    }
+
+    private static final class ThrowingStorage implements Storage {
+        @Override public long term() { return 0; }
+        @Override public String votedFor() { return null; }
+        @Override public void persistTermAndVote(long term, String votedFor) {
+            throw new IllegalStateException("simulated WAL append failure");
+        }
+        @Override public List<LogEntry> log() { return List.of(); }
+        @Override public void replaceLog(List<LogEntry> entries) {
+            throw new IllegalStateException("simulated WAL append failure");
+        }
+    }
+
+    private static final class ThrowingLogStorage implements Storage {
+        private long term;
+        @Override public long term() { return term; }
+        @Override public String votedFor() { return null; }
+        @Override public void persistTermAndVote(long term, String votedFor) { this.term = term; }
+        @Override public List<LogEntry> log() { return List.of(); }
+        @Override public void replaceLog(List<LogEntry> entries) {
+            throw new IllegalStateException("simulated WAL log append failure");
+        }
     }
 }

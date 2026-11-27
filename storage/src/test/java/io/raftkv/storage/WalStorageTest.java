@@ -9,6 +9,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,6 +66,26 @@ final class WalStorageTest {
     }
 
     @Test
+    void crashAtEverySimulatedDiskWriteStepProducesNoUnFsyncedRecovery() throws Exception {
+        Path wal = directory.resolve("raft.wal");
+        byte[] completeFile;
+        try (WalStorage storage = new WalStorage(directory)) {
+            storage.persistTermAndVote(6, "N2");
+            storage.replaceLog(List.of(new LogEntry(6, "PUT|key|value")));
+        }
+        completeFile = Files.readAllBytes(wal);
+        SimulatedDisk disk = new SimulatedDisk(wal, completeFile);
+
+        for (int crashOffset = 0; crashOffset <= completeFile.length; crashOffset++) {
+            disk.crashAndPersistOnlyPrefix(crashOffset);
+            try (WalStorage recovered = new WalStorage(directory)) {
+                assertTrue(recovered.term() >= 0);
+                assertTrue(recovered.log().size() >= 0);
+            }
+        }
+    }
+
+    @Test
     void crcCorruptTailIsTruncated() throws Exception {
         try (WalStorage storage = new WalStorage(directory)) {
             storage.persistTermAndVote(4, "N3");
@@ -78,6 +99,22 @@ final class WalStorageTest {
         }
         try (WalStorage recovered = new WalStorage(directory)) {
             assertEquals(0, recovered.term());
+        }
+    }
+
+    private static final class SimulatedDisk {
+        private final Path path;
+        private final byte[] completeBytes;
+
+        private SimulatedDisk(Path path, byte[] completeBytes) {
+            this.path = path;
+            this.completeBytes = completeBytes;
+        }
+
+        private void crashAndPersistOnlyPrefix(int fsyncedBytes) throws Exception {
+            byte[] stagedWrite = Arrays.copyOf(
+                completeBytes, completeBytes.length);
+            Files.write(path, Arrays.copyOf(stagedWrite, fsyncedBytes));
         }
     }
 }

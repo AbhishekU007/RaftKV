@@ -30,9 +30,14 @@ public final class WalStorage implements Storage, AutoCloseable {
     private List<LogEntry> log = new ArrayList<>();
 
     public WalStorage(Path directory) throws IOException {
+        boolean directoryCreated = !Files.exists(directory);
         Files.createDirectories(directory);
+        if (directoryCreated) fsyncDirectory(directory);
         this.walPath = directory.resolve("raft.wal");
-        if (!Files.exists(walPath)) Files.createFile(walPath);
+        if (!Files.exists(walPath)) {
+            Files.createFile(walPath);
+            fsyncDirectory(directory);
+        }
         recover();
     }
 
@@ -63,6 +68,15 @@ public final class WalStorage implements Storage, AutoCloseable {
                 output.write(command);
             }
         });
+    }
+
+    /** Fsyncs the directory after directory or WAL-file creation on platforms that expose it. */
+    private static void fsyncDirectory(Path directory) throws IOException {
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (UnsupportedOperationException | java.nio.file.FileSystemException expected) {
+            // Windows exposes no portable directory-handle fsync in Java 17.
+        }
     }
 
     private void recover() throws IOException {
