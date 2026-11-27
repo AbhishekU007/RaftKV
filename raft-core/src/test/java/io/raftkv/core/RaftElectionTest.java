@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 final class RaftElectionTest {
@@ -72,6 +74,40 @@ final class RaftElectionTest {
 
         assertEquals(0, storage.term());
         assertNull(storage.votedFor());
+    }
+
+    @Test
+    void randomizedElectionTimeoutIsWithin150And300Milliseconds() {
+        for (int randomValue : List.of(0, 150)) {
+            TestClock clock = new TestClock();
+            RecordingStorage storage = new RecordingStorage();
+            RecordingTransport transport = new RecordingTransport();
+            RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+                bound -> {
+                    assertEquals(151, bound);
+                    return randomValue;
+                });
+
+            long timeout = node.electionDeadlineMillis();
+            assertTrue(timeout >= 150 && timeout <= 300,
+                "unexpected timeout: " + timeout);
+        }
+    }
+
+    @Test
+    void voteDeniedWhenCandidateLogIsLessUpToDate() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        storage.replaceLog(List.of(
+            new LogEntry(3, "first"),
+            new LogEntry(4, "second")));
+        RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+            bound -> 0);
+
+        node.onMessage("N2", new RequestVote(5, "N2", 2, 3));
+
+        assertFalse(((RequestVoteReply) transport.replies.get(0)).voteGranted());
     }
 
     private static final class TestClock implements Clock {

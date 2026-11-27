@@ -55,6 +55,8 @@ public final class RaftNode {
     public long currentTerm() { return currentTerm; }
     public String leaderId() { return leaderId; }
     public String votedFor() { return votedFor; }
+    /** Returns the logical election deadline for status and deterministic test checks. */
+    public long electionDeadlineMillis() { return electionDeadline; }
 
     /** Processes one timer tick or an externally injected election deadline. */
     public void onTick() {

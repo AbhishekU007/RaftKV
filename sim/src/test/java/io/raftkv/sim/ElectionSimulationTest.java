@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ElectionSimulationTest {
@@ -31,5 +32,13 @@ final class ElectionSimulationTest {
 
         assertEquals(first.eventLog(), second.eventLog());
         assertTrue(!first.eventLog().isEmpty());
+    }
+
+    @Test
+    void electionSafetyCheckerFailsWhenTwoLeadersShareATerm() {
+        assertThrows(ElectionSafetyViolation.class, () ->
+            ElectionSimulation.checkElectionSafety(List.of(
+                new ElectionSimulation.Leader("N1", 7),
+                new ElectionSimulation.Leader("N2", 7))));
     }
 }

@@ -46,7 +46,8 @@ public final class ElectionSimulation {
                 RaftNode target = nodes.get(envelope.to());
                 if (!transport.isDown(envelope.to())) {
                     target.onMessage(envelope.from(), envelope.message());
-                    eventLog.add(envelope.deliverAt() + ":" + envelope.from() + "->" + envelope.to());
+                    eventLog.add(envelope.deliverAt() + ":" + envelope.from() + "->" + envelope.to()
+                        + ":" + envelope.message().getClass().getSimpleName());
                 }
             }
             checkElectionSafety();
@@ -54,12 +55,23 @@ public final class ElectionSimulation {
     }
 
     public void checkElectionSafety() {
-        Map<Long, String> leaderByTerm = new HashMap<>();
+        List<Leader> leaders = new ArrayList<>();
         for (RaftNode node : nodes.values()) {
             if (transport.isDown(node.nodeId()) || node.role() != RaftNode.Role.LEADER) continue;
-            String existing = leaderByTerm.putIfAbsent(node.currentTerm(), node.nodeId());
-            if (existing != null && !existing.equals(node.nodeId())) {
-                throw new ElectionSafetyViolation(node.currentTerm(), existing, node.nodeId());
+            leaders.add(new Leader(node.nodeId(), node.currentTerm()));
+        }
+        checkElectionSafety(leaders);
+    }
+
+    public record Leader(String nodeId, long term) {}
+
+    /** Fails when injected or observed state contains two leaders in the same term. */
+    public static void checkElectionSafety(List<Leader> leaders) {
+        Map<Long, String> leaderByTerm = new HashMap<>();
+        for (Leader leader : leaders) {
+            String existing = leaderByTerm.putIfAbsent(leader.term(), leader.nodeId());
+            if (existing != null && !existing.equals(leader.nodeId())) {
+                throw new ElectionSafetyViolation(leader.term(), existing, leader.nodeId());
             }
         }
     }
