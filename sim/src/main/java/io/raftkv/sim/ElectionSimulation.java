@@ -13,6 +13,7 @@ import java.util.Set;
 public final class ElectionSimulation {
     private final Map<String, RaftNode> nodes = new HashMap<>();
     private final Map<String, InMemoryStorage> storages = new HashMap<>();
+    private final Map<String, List<io.raftkv.core.LogEntry>> appliedEntries = new HashMap<>();
     private final SimulatedClock clock;
     private final SimulatedTransport transport;
     private final long seed;
@@ -32,8 +33,11 @@ public final class ElectionSimulation {
             peers.remove(id);
             InMemoryStorage storage = new InMemoryStorage();
             storages.put(id, storage);
+            List<io.raftkv.core.LogEntry> applied = new ArrayList<>();
+            appliedEntries.put(id, applied);
             RaftNode node = new RaftNode(
-                id, peers, clock, transport, storage, new SeededRandom(seed + id.hashCode()));
+                id, peers, clock, transport, storage, new SeededRandom(seed + id.hashCode()))
+                .attachStateMachine(applied::add);
             nodes.put(id, node);
         }
     }
@@ -45,10 +49,20 @@ public final class ElectionSimulation {
                 if (!transport.isDown(node.nodeId())) {
                     RaftNode.Role beforeRole = node.role();
                     long beforeTerm = node.currentTerm();
+                    if (node.role() != RaftNode.Role.LEADER
+                        && clock.millis() >= node.electionDeadlineMillis()) {
+                        long lastContact = node.lastLeaderContactMillis();
+                        eventLog.add(clock.millis() + ":timeout:" + node.nodeId()
+                            + ":deadline=" + node.electionDeadlineMillis()
+                            + ":lastLeaderContact=" + lastContact
+                            + ":quietMs=" + (lastContact == Long.MIN_VALUE
+                                ? "unknown" : clock.millis() - lastContact));
+                    }
                     node.onTick();
                     recordTransition(node, beforeRole, beforeTerm);
                 }
             }
+            drainTransportTrace();
             checkAllInvariants();
             SimulatedTransport.Envelope envelope;
             while ((envelope = transport.poll(clock.millis())) != null) {
@@ -59,8 +73,9 @@ public final class ElectionSimulation {
                     target.onMessage(envelope.from(), envelope.message());
                     recordTransition(target, beforeRole, beforeTerm);
                     eventLog.add(envelope.deliverAt() + ":" + envelope.from() + "->" + envelope.to()
-                        + ":" + envelope.message().getClass().getSimpleName());
+                        + ":" + describe(envelope.message()));
                 }
+                drainTransportTrace();
             }
             checkAllInvariants();
         }
@@ -152,6 +167,24 @@ public final class ElectionSimulation {
         }
     }
 
+    private void drainTransportTrace() {
+        eventLog.addAll(transport.drainTraceEvents());
+    }
+
+    private static String describe(Object message) {
+        if (message instanceof io.raftkv.core.MessageTypes.AppendEntries append) {
+            return (append.entries().isEmpty() ? "Heartbeat" : "AppendEntries")
+                + "(term=" + append.term() + ",prev=" + append.prevLogIndex()
+                + ",entries=" + append.entries().size() + ",commit="
+                + append.leaderCommit() + ")";
+        }
+        if (message instanceof io.raftkv.core.MessageTypes.AppendEntriesReply reply) {
+            return "AppendEntriesReply(term=" + reply.term() + ",success="
+                + reply.success() + ",index=" + reply.conflictIndex() + ")";
+        }
+        return message.getClass().getSimpleName();
+    }
+
     public long electionMessageCount() {
         return eventLog.stream()
             .filter(line -> line.endsWith(":RequestVote") || line.endsWith(":PreVote")
@@ -231,6 +264,18 @@ public final class ElectionSimulation {
     }
     public Map<String, RaftNode> nodes() { return Map.copyOf(nodes); }
     public List<String> eventLog() { return List.copyOf(eventLog); }
+    public long maximumCommitIndex() {
+        return nodes.values().stream().mapToLong(RaftNode::commitIndex).max().orElse(0);
+    }
+    public long maximumAppliedIndex() {
+        return nodes.values().stream().mapToLong(RaftNode::lastApplied).max().orElse(0);
+    }
+    public int maximumAppliedEntryCount() {
+        return appliedEntries.values().stream().mapToInt(List::size).max().orElse(0);
+    }
+    public int appliedEntryCount(String nodeId) {
+        return appliedEntries.get(nodeId).size();
+    }
     public SimulatedTransport transport() { return transport; }
     public SimulatedClock clock() { return clock; }
 }

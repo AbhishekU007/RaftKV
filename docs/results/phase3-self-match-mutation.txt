@@ -1,0 +1,11 @@
+Mutation check: leader self matchIndex advancement
+
+Mutation applied: removed matchIndex.put(nodeId, lastLogIndex()) from RaftNode.propose.
+Command: .\gradlew.bat :raft-core:test --tests "*leaderCountsItsOwnNewEntriesAndIgnoresStaleFollowerProgress"
+Result: FAILED as expected; 1 test completed, 1 failed; process exit code 1.
+Failure: leaderCountsItsOwnNewEntriesAndIgnoresStaleFollowerProgress()
+Assertion: leader plus one follower is a majority in a three-node cluster
+Expected commitIndex 2, actual commitIndex 1.
+Failure location: RaftElectionTest.java:227.
+
+The mutation was restored. The unmutated focused test and integration tests passed.

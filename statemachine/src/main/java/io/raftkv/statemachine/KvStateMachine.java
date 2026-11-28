@@ -48,6 +48,10 @@ public final class KvStateMachine implements StateMachine {
     }
 
     public String get(String key) { return data.get(key); }
+    public String dedupeResult(String clientId, long seq) {
+        DedupeEntry entry = dedupe.get(clientId);
+        return entry != null && entry.seq() == seq ? entry.result() : null;
+    }
     public Map<String, String> data() { return Map.copyOf(data); }
     public Map<String, DedupeEntry> dedupe() { return Map.copyOf(dedupe); }
 

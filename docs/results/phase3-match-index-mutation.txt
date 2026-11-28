@@ -1,0 +1,20 @@
+Mutation M1: reverse the successful AppendEntriesReply match-index fields.
+
+Mutated code:
+new AppendEntriesReply(currentTerm, nodeId, true,
+    request.prevLogIndex() + request.entries().size(), 0, request.readContextId())
+
+Command:
+.\gradlew.bat :raft-core:test --tests "*successfulAppendEntriesReplyReportsMatchedIndexForLeaderProgress"
+
+Captured mutated result:
+> Task :raft-core:test FAILED
+RaftElectionTest > successfulAppendEntriesReplyReportsMatchedIndexForLeaderProgress() FAILED
+    org.opentest4j.AssertionFailedError at RaftElectionTest.java:207
+1 test completed, 1 failed
+BUILD FAILED in 6s
+Exit code: 1
+
+After restoring the correct field order, the same command reported:
+BUILD SUCCESSFUL in 7s
+Exit code: 0

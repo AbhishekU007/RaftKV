@@ -29,3 +29,30 @@
 - **Context:** Phase 2 needs crash recovery and torn-tail safety without introducing a competing storage dependency.
 - **Choice:** `replaceLog(List<LogEntry>)` appends one complete logical log snapshot as a record rather than appending only incremental entries.
 - **Consequences:** Recovery is simple and tests exact log replacement, but disk writes become O(log size), and this is a known Phase 2 limitation to replace with incremental bounded WAL batches before performance work.
+
+## ADR-0006: Per-Node Event-Loop Ownership
+
+- **Context:** The gRPC runtime receives concurrent RPC callbacks, while `raft-core` must remain a single-threaded state machine.
+- **Choice:** Each server node creates and drives its `RaftNode` on one scheduled executor. RPC receivers and client operations enqueue work on that executor; timers and completion checks run there too.
+- **Consequences:** No locks are added to `raft-core`. Client callbacks complete asynchronously after the owning loop observes commit/apply or a defined error/timeout.
+
+## ADR-0007: ReadIndex Round Context
+
+- **Context:** A linearizable read must distinguish acknowledgements to its own heartbeat round from delayed AppendEntries replies, and a new leader must commit its no-op first.
+- **Choice:** Each read round gets a monotonically increasing context id carried by AppendEntries and its reply. The core captures commit index and sends the round only after the current leader no-op is committed.
+- **Consequences:** A read waits for a quorum including the leader and for local apply to reach the captured index. Pending rounds are discarded on leadership loss or request timeout.
+
+## ADR-0008: gRPC Envelope for Initial Runtime
+
+- **Context:** Phase 3 needs real gRPC transport and client endpoints while keeping the implementation buildable without generated-code tooling.
+- **Choice:** Use unary gRPC methods carrying bounded project-internal binary envelopes for Raft and client messages.
+- **Consequences:** This is real gRPC but not a generated Protocol Buffers compatibility contract. The wire format is internal and has no authentication/TLS; replace it with a versioned public schema before external use.
+
+## Mutation Test Results
+
+| # | Deliberate mutation | Regression test | Mutated run | Fixed run |
+|---|---|---|---|---|
+| M1 | Do not advance the leader's own `matchIndex` when it appends a client entry | `leaderCountsItsOwnNewEntriesAndIgnoresStaleFollowerProgress` | **CAUGHT**: commit index stayed at 1 instead of reaching 2 with the leader and one follower; 1 test failed, exit code 1 | **PASS**: focused core and in-process recovery tests passed after restoring the update |
+| M2 | Put successful AppendEntries matched index in `conflictTerm` and zero in `conflictIndex` | `successfulAppendEntriesReplyReportsMatchedIndexForLeaderProgress` | **CAUGHT**: 1 test failed, Gradle exit code 1 | **PASS**: 1 test passed, Gradle exit code 0 |
+
+Mutation evidence: [phase3-self-match-mutation.txt](./results/phase3-self-match-mutation.txt) (M1) and [phase3-match-index-mutation.txt](./results/phase3-match-index-mutation.txt) (M2). These are the first two recorded mutations; they do not claim the full eight-mutation target is complete.

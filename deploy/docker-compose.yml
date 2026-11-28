@@ -1,0 +1,50 @@
+services:
+  n1:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    environment:
+      RAFT_NODE_ID: n1
+      RAFT_PORT: "7001"
+      RAFT_DATA_DIR: /data
+      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+    ports:
+      - "7001:7001"
+    volumes:
+      - raft-n1:/data
+    restart: unless-stopped
+
+  n2:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    environment:
+      RAFT_NODE_ID: n2
+      RAFT_PORT: "7002"
+      RAFT_DATA_DIR: /data
+      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+    ports:
+      - "7002:7002"
+    volumes:
+      - raft-n2:/data
+    restart: unless-stopped
+
+  n3:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    environment:
+      RAFT_NODE_ID: n3
+      RAFT_PORT: "7003"
+      RAFT_DATA_DIR: /data
+      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+    ports:
+      - "7003:7003"
+    volumes:
+      - raft-n3:/data
+    restart: unless-stopped
+
+volumes:
+  raft-n1:
+  raft-n2:
+  raft-n3:

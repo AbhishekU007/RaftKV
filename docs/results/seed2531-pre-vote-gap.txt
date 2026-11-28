@@ -1,0 +1,17 @@
+Seed 2531 historical Phase 2 event excerpt
+
+These lines were captured before the simulator started recording dropped sends and before
+the successful AppendEntries matched-index correction changed the later trace:
+
+4815:N1->N0:AppendEntries
+4977:transition:N0:FOLLOWER->CANDIDATE:term 2->2
+4977:N0->N2:PreVote
+4981:N0->N3:PreVote
+4983:N0->N4:PreVote
+4994:N0->N2:RequestVote
+
+The last delivered leader AppendEntries shown here is 162 ms before N0 starts its Pre-Vote.
+That exceeds the 150 ms recent-leader-contact guard. The historical log recorded delivered
+messages, not every dropped send, so it cannot identify each missing heartbeat attempt.
+The current instrumented seed trace records seeded drops separately in
+seed2531-five-second-trace.txt; its timings differ after the replication reply fix.

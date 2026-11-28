@@ -78,6 +78,52 @@ final class RaftElectionTest {
     }
 
     @Test
+    void preVoteIsDeniedWhileARecentLeaderHeartbeatIsKnown() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+            bound -> 0);
+
+        node.onMessage("N2", new MessageTypes.AppendEntries(0, "N2", 0, 0,
+            List.of(), 0));
+        node.onMessage("N2", new MessageTypes.PreVote(1, "N2", 0, 0));
+        assertFalse(((MessageTypes.PreVoteReply) transport.replies.get(1)).voteGranted());
+
+        clock.advance(150);
+        node.onMessage("N2", new MessageTypes.PreVote(1, "N2", 0, 0));
+        assertTrue(((MessageTypes.PreVoteReply) transport.replies.get(2)).voteGranted());
+    }
+
+    @Test
+    void preVoteStartsAfterSeed2531HeartbeatQuietInterval() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N0", Set.of("N1"), clock, transport, storage,
+            bound -> 12);
+
+        clock.advance(4815);
+        node.onMessage("N1", new MessageTypes.AppendEntries(0, "N1", 0, 0,
+            List.of(), 0));
+        assertEquals(4977, node.electionDeadlineMillis());
+
+        clock.advance(161);
+        node.onTick();
+        assertTrue(transport.replies.stream()
+            .noneMatch(MessageTypes.PreVote.class::isInstance));
+        clock.advance(1);
+        node.onTick();
+
+        MessageTypes.PreVote request = transport.replies.stream()
+            .filter(MessageTypes.PreVote.class::isInstance)
+            .map(MessageTypes.PreVote.class::cast)
+            .findFirst().orElseThrow();
+        assertEquals(1, request.term());
+        assertEquals(4815, node.lastLeaderContactMillis());
+    }
+
+    @Test
     void randomizedElectionTimeoutIsWithin150And300Milliseconds() {
         for (int randomValue : List.of(0, 150)) {
             TestClock clock = new TestClock();
@@ -143,6 +189,54 @@ final class RaftElectionTest {
     }
 
     @Test
+    void successfulAppendEntriesReplyReportsMatchedIndexForLeaderProgress() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+            bound -> 0);
+
+        node.onMessage("N2", new MessageTypes.AppendEntries(
+            1, "N2", 0, 0, List.of(new LogEntry(1, "entry")), 0));
+
+        AppendEntriesReply reply = transport.replies.stream()
+            .filter(AppendEntriesReply.class::isInstance)
+            .map(AppendEntriesReply.class::cast)
+            .findFirst().orElseThrow();
+        assertTrue(reply.success());
+        assertEquals(0, reply.conflictTerm());
+        assertEquals(1, reply.conflictIndex(),
+            "leader progress depends on the matched index in conflictIndex");
+    }
+
+    @Test
+    void leaderCountsItsOwnNewEntriesAndIgnoresStaleFollowerProgress() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N1", Set.of("N2", "N3"), clock, transport, storage,
+            bound -> 0);
+
+        node.startElection();
+        node.onMessage("N2", new RequestVoteReply(1, "N2", true));
+        node.onMessage("N2", new AppendEntriesReply(1, "N2", true, 0, 1));
+        assertEquals(1, node.commitIndex(), "the leader no-op should commit with one follower");
+
+        assertTrue(node.propose("first"));
+        node.onMessage("N2", new AppendEntriesReply(1, "N2", true, 0, 2));
+        assertEquals(2, node.commitIndex(),
+            "leader plus one follower is a majority in a three-node cluster");
+
+        node.onMessage("N2", new AppendEntriesReply(1, "N2", true, 0, 1));
+        assertTrue(node.propose("second"));
+        assertTrue(transport.replies.stream()
+            .filter(MessageTypes.AppendEntries.class::isInstance)
+            .map(MessageTypes.AppendEntries.class::cast)
+            .anyMatch(request -> request.prevLogIndex() == 2),
+            "a delayed success must not regress the follower's next index");
+    }
+
+    @Test
     void figureEightOldTermEntryOnMajorityIsNotCommitted() {
         TestClock clock = new TestClock();
         RecordingStorage storage = new RecordingStorage();
@@ -169,6 +263,39 @@ final class RaftElectionTest {
 
         assertEquals(3, node.commitIndex(),
             "committing a current-term entry may indirectly commit prior entries");
+    }
+
+    @Test
+    void readIndexWaitsForLeaderNoOpCommitAndHeartbeatQuorum() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N1", Set.of("N2", "N3"), clock,
+            transport, storage, bound -> 0);
+
+        node.startElection();
+        node.onMessage("N2", new RequestVoteReply(1, "N2", true));
+        node.onMessage("N3", new RequestVoteReply(1, "N3", true));
+        long readId = node.beginReadIndex();
+        assertTrue(transport.replies.stream()
+            .filter(MessageTypes.AppendEntries.class::isInstance)
+            .map(MessageTypes.AppendEntries.class::cast)
+            .noneMatch(request -> request.readContextId() == readId),
+            "ReadIndex heartbeats must wait for the leader no-op to commit");
+
+        node.onMessage("N2", new AppendEntriesReply(1, "N2", true, 0, 1));
+        MessageTypes.AppendEntries readHeartbeat = transport.replies.stream()
+            .filter(MessageTypes.AppendEntries.class::isInstance)
+            .map(MessageTypes.AppendEntries.class::cast)
+            .filter(request -> request.readContextId() == readId)
+            .findFirst().orElseThrow(() ->
+                new AssertionError("a read round must start after the no-op commits"));
+        assertTrue(node.pollReadIndex(readId).isEmpty(),
+            "self acknowledgement is not a quorum");
+        node.onMessage("N2", new AppendEntriesReply(
+            1, "N2", true, 0,
+            readHeartbeat.prevLogIndex() + readHeartbeat.entries().size(), readId));
+        assertEquals(1, node.pollReadIndex(readId).orElseThrow());
     }
 
     private static final class TestClock implements Clock {
