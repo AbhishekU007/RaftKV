@@ -96,6 +96,23 @@ final class RaftElectionTest {
     }
 
     @Test
+    void preVoteAllowsCandidateSeveralTermsAheadAfterLeaderContactExpires() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+            bound -> 0);
+
+        node.onMessage("N2", new MessageTypes.AppendEntries(2, "N2", 0, 0,
+            List.of(), 0));
+        clock.advance(150);
+        node.onMessage("N3", new MessageTypes.PreVote(4, "N3", 0, 0));
+
+        assertTrue(((MessageTypes.PreVoteReply) transport.replies.get(1)).voteGranted());
+        assertEquals(2, storage.term(), "pre-vote must not persistently bump the term");
+    }
+
+    @Test
     void preVoteStartsAfterSeed2531HeartbeatQuietInterval() {
         TestClock clock = new TestClock();
         RecordingStorage storage = new RecordingStorage();

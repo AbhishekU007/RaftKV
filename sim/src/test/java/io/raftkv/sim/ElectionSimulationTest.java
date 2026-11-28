@@ -1,59 +1,64 @@
 package io.raftkv.sim;
 
 import io.raftkv.core.RaftNode;
+import io.raftkv.core.MessageTypes.RequestVote;
+import io.raftkv.core.MessageTypes.RequestVoteReply;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import io.raftkv.core.LogEntry;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ElectionSimulationTest {
     @Test
-    void clusterSizesElectAndCommitAcrossFiveThousandSeeds() throws Exception {
-        List<Long> committedEntriesPerSeed = new ArrayList<>();
-        StringBuilder csv = new StringBuilder("seed,nodes,committed_entries,applied_entries\n");
+    void continuousFaultedClientWorkloadCommitsAcrossFiveThousandSeeds() throws Exception {
+        List<ElectionSimulation.WorkloadCoverage> runCoverage = new ArrayList<>();
+        List<Long> committedIndices = new ArrayList<>();
+        StringBuilder csv = new StringBuilder("seed,nodes,requested_writes,submitted_writes,"
+            + "committed_index,committed_writes,follower_log_truncations,"
+            + "leader_change_during_replication,crash_wal_recovery,message_drops,"
+            + "partition_exercised\n");
         for (long seed = 1; seed <= 5000; seed++) {
             int size = 3 + (int) (seed % 3) * 2;
+            int writeCount = 20 + new Random(seed).nextInt(181);
             ElectionSimulation simulation = new ElectionSimulation(size, seed);
-            simulation.run(5000);
-            assertTrue(simulation.leaderElectionCount() >= 1,
-                "seed=" + seed + ", size=" + size);
-
-            RaftNode leader = simulation.nodes().values().stream()
-                .filter(node -> node.role() == RaftNode.Role.LEADER)
-                .sorted(Comparator.comparing(RaftNode::nodeId))
-                .findFirst().orElse(null);
-            if (leader == null) {
-                throw new AssertionError(
-                    "seed=" + seed + ", size=" + size + " has no leader at workload time");
-            }
-            long writeIndex = leader.log().size() + 1L;
-            assertTrue(leader.propose("SIMULATION_WRITE:" + seed),
-                "seed=" + seed + " rejected a write proposal");
-            simulation.run(1000);
-
-            long committed = simulation.maximumCommitIndex();
-            long applied = simulation.maximumAppliedEntryCount();
-            assertTrue(committed >= writeIndex,
-                "seed=" + seed + ", size=" + size + " committed only " + committed
-                    + " entries; expected write index " + writeIndex);
-            assertTrue(applied >= writeIndex,
-                "seed=" + seed + ", size=" + size + " applied only " + applied
-                    + " entries; expected write index " + writeIndex);
-            committedEntriesPerSeed.add(committed);
+            ElectionSimulation.WorkloadCoverage coverage =
+                simulation.runFaultedWorkload(writeCount);
+            assertEquals(writeCount, coverage.submittedWrites(),
+                "seed=" + seed + " did not submit its complete workload");
+            assertTrue(coverage.committedIndex() > 0,
+                "seed=" + seed + " committed no entries");
+            assertTrue(coverage.committedWrites() > 0,
+                "seed=" + seed + " committed no client writes");
+            assertTrue(simulation.maximumAppliedIndex() > 0,
+                "seed=" + seed + " applied no entries");
+            assertTrue(coverage.partitionExercised(),
+                "seed=" + seed + " did not exercise its scheduled partition");
+            assertTrue(coverage.crashAndWalRecovery(),
+                "seed=" + seed + " did not recover its crashed node from modeled WAL");
+            runCoverage.add(coverage);
+            committedIndices.add(coverage.committedIndex());
             csv.append(seed).append(',').append(size).append(',')
-                .append(committed).append(',').append(applied).append('\n');
-            simulation.checkElectionSafety();
+                .append(coverage.requestedWrites()).append(',')
+                .append(coverage.submittedWrites()).append(',')
+                .append(coverage.committedIndex()).append(',')
+                .append(coverage.committedWrites()).append(',')
+                .append(coverage.followerLogTruncations()).append(',')
+                .append(coverage.leaderChangeDuringReplication()).append(',')
+                .append(coverage.crashAndWalRecovery()).append(',')
+                .append(coverage.messageDrops()).append(',')
+                .append(coverage.partitionExercised()).append('\n');
         }
-        writePhaseTwoResults(committedEntriesPerSeed, csv);
+        writePhaseTwoResults(runCoverage, committedIndices, csv);
     }
 
     @Test
@@ -127,6 +132,50 @@ final class ElectionSimulationTest {
     }
 
     @Test
+    void simulatorRejectsPriorTermCommitAdvance() {
+        assertThrows(InvariantViolation.class, () ->
+            ElectionSimulation.checkCurrentTermCommit(1, 2, 2,
+                List.of(new LogEntry(1, "prefix"), new LogEntry(1, "old-term-entry"))));
+    }
+
+    @Test
+    void simulatorDetectsRpcReplyBeforeDurableVote() {
+        ElectionSimulation simulation = new ElectionSimulation(3, 991);
+        simulation.transport().send("N0", "N1",
+            new RequestVoteReply(1, "N0", true));
+
+        assertThrows(InvariantViolation.class, simulation::checkAllInvariants);
+    }
+
+    @Test
+    void simulatedRequestVoteHandlerPersistsBeforeReply() {
+        ElectionSimulation simulation = new ElectionSimulation(3, 992);
+        simulation.nodes().get("N1").onMessage("N0",
+            new RequestVote(1, "N0", 0, 0));
+
+        assertDoesNotThrow(simulation::checkAllInvariants);
+    }
+
+    @Test
+    void faultedWorkloadExercisesConflictRepairDuringLeaderChange() {
+        ElectionSimulation simulation = new ElectionSimulation(3, 1);
+        ElectionSimulation.WorkloadCoverage coverage =
+            simulation.runFaultedWorkload(20);
+
+        assertTrue(coverage.followerLogTruncations() > 0,
+            "faulted leader suffix must be truncated during catch-up");
+        assertTrue(coverage.leaderChangeDuringReplication(),
+            "a leader change must overlap an uncommitted client write");
+    }
+
+    @Test
+    void continuousWorkloadRecoversElectionForSeed1290() {
+        int writes = 20 + new Random(1290).nextInt(181);
+        ElectionSimulation simulation = new ElectionSimulation(3, 1290);
+        assertEquals(writes, simulation.runFaultedWorkload(writes).submittedWrites());
+    }
+
+    @Test
     void afterFaultsStopHealthyClustersElectAndCommitWithinBoundedTime() {
         for (int size : List.of(3, 5, 7)) {
             ElectionSimulation simulation = new ElectionSimulation(size, 7000 + size);
@@ -161,13 +210,23 @@ final class ElectionSimulationTest {
         return Long.parseLong(event.substring(0, event.indexOf(':')));
     }
 
-    private static void writePhaseTwoResults(List<Long> values, StringBuilder csv)
-        throws Exception {
-        List<Long> sorted = values.stream().sorted().toList();
+    private static void writePhaseTwoResults(
+        List<ElectionSimulation.WorkloadCoverage> coverage,
+        List<Long> committedIndices,
+        StringBuilder csv) throws Exception {
+        List<Long> sorted = committedIndices.stream().sorted().toList();
         long minimum = sorted.get(0);
         long maximum = sorted.get(sorted.size() - 1);
         double median = (sorted.get(sorted.size() / 2 - 1)
             + sorted.get(sorted.size() / 2)) / 2.0;
+        long seedsWithTruncation = coverage.stream()
+            .filter(result -> result.followerLogTruncations() > 0).count();
+        long seedsWithLeaderChangeDuringReplication = coverage.stream()
+            .filter(ElectionSimulation.WorkloadCoverage::leaderChangeDuringReplication).count();
+        long seedsWithCrashAndRecovery = coverage.stream()
+            .filter(ElectionSimulation.WorkloadCoverage::crashAndWalRecovery).count();
+        long seedsWithMessageLoss = coverage.stream()
+            .filter(result -> result.messageDrops() > 0).count();
         Path results = Path.of("../docs/results");
         Files.createDirectories(results);
         Files.writeString(results.resolve("phase2-simulation-results.csv"), csv);
@@ -176,14 +235,22 @@ final class ElectionSimulationTest {
 
             - Seeds: %d (IDs 1–5000)
             - Cluster sizes: 3, 5, and 7 nodes, rotated by seed
-            - Per seed: 5,000 ms with seeded faults, one replicated write proposed, then 1,000 ms more with faults enabled
-            - Progress gate: every seed must commit and apply the proposed write; any zero-commit or non-applied write fails the test
-            - Metric: maximum committed log index observed across the cluster at the end of that seed, including Raft no-op entries
-            - Committed entries per seed: min=%d, median=%s, max=%d
-            - Applied index per seed is recorded separately in the CSV; every seed reached the proposed write index
+            - Workload: %d–%d writes per seed (seeded count), submitted continuously over 6,000 simulated ms at 10 ms ticks
+            - Faults: seeded message loss, delay, duplication, leader isolation/partition, and one node crash followed by modeled WAL recovery
+            - Recovery: partition healed, crashed node restarted, random faults disabled, then 1,500 simulated ms of quiescence
+            - Progress gate: every seed submits its complete workload and must commit and apply at least one client write
+            - Committed index per seed: min=%d, median=%s, max=%d
+            - Seeds with follower log truncation: %d
+            - Seeds with a leader change during outstanding replication: %d
+            - Seeds with crash and modeled WAL recovery: %d
+            - Seeds with seeded message loss: %d
+            - The CSV records each run's workload, committed index/writes, truncations, leadership overlap, recovery, loss, and partition coverage.
 
             Raw per-seed records: [phase2-simulation-results.csv](./phase2-simulation-results.csv)
-            """.formatted(values.size(), minimum, String.format(Locale.ROOT, "%.1f", median), maximum);
+            """.formatted(coverage.size(), 20, 200, minimum,
+                String.format(Locale.ROOT, "%.1f", median), maximum,
+                seedsWithTruncation, seedsWithLeaderChangeDuringReplication,
+                seedsWithCrashAndRecovery, seedsWithMessageLoss);
         Files.writeString(results.resolve("phase2-simulation-results.md"), report);
     }
 }

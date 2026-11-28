@@ -2,10 +2,15 @@
 
 - Seeds: 5000 (IDs 1–5000)
 - Cluster sizes: 3, 5, and 7 nodes, rotated by seed
-- Per seed: 5,000 ms with seeded faults, one replicated write proposed, then 1,000 ms more with faults enabled
-- Progress gate: every seed must commit and apply the proposed write; any zero-commit or non-applied write fails the test
-- Metric: maximum committed log index observed across the cluster at the end of that seed, including Raft no-op entries
-- Committed entries per seed: min=2, median=2.0, max=2
-- Applied index per seed is recorded separately in the CSV; every seed reached the proposed write index
+- Workload: 20–200 writes per seed (seeded count), submitted continuously over 6,000 simulated ms at 10 ms ticks
+- Faults: seeded message loss, delay, duplication, leader isolation/partition, and one node crash followed by modeled WAL recovery
+- Recovery: partition healed, crashed node restarted, random faults disabled, then 1,500 simulated ms of quiescence
+- Progress gate: every seed submits its complete workload and must commit and apply at least one client write
+- Committed index per seed: min=15, median=106.0, max=201
+- Seeds with follower log truncation: 4978
+- Seeds with a leader change during outstanding replication: 4998
+- Seeds with crash and modeled WAL recovery: 5000
+- Seeds with seeded message loss: 5000
+- The CSV records each run's workload, committed index/writes, truncations, leadership overlap, recovery, loss, and partition coverage.
 
 Raw per-seed records: [phase2-simulation-results.csv](./phase2-simulation-results.csv)

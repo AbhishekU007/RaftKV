@@ -146,7 +146,7 @@ public final class RaftNode {
     }
 
     private void handlePreVote(String from, PreVote request) {
-        boolean granted = request.term() == currentTerm + 1
+        boolean granted = request.term() > currentTerm
             && role != Role.LEADER
             && !hasRecentLeaderContact()
             && isUpToDate(request.lastLogIndex(), request.lastLogTerm());
