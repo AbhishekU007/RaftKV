@@ -16,14 +16,27 @@ public final class KvStateMachine implements SnapshotStateMachine {
 
     private final Map<String, String> data = new LinkedHashMap<>();
     private final Map<String, DedupeEntry> dedupe = new LinkedHashMap<>();
+    private final boolean dedupeEnabled;
+
+    public KvStateMachine() {
+        this(true);
+    }
+
+    public KvStateMachine(boolean dedupeEnabled) {
+        this.dedupeEnabled = dedupeEnabled;
+    }
 
     @Override
     public void apply(LogEntry entry) {
-        if ("NOOP".equals(entry.command())) return;
+        applyAndReturn(entry);
+    }
+
+    public String applyAndReturn(LogEntry entry) {
+        if ("NOOP".equals(entry.command())) return null;
         KvCommand command = KvCommand.decode(entry.command());
-        if (command.clientId() != null && !command.clientId().isEmpty()) {
+        if (dedupeEnabled && command.clientId() != null && !command.clientId().isEmpty()) {
             DedupeEntry previous = dedupe.get(command.clientId());
-            if (previous != null && previous.seq() >= command.seq()) return;
+            if (previous != null && previous.seq() >= command.seq()) return previous.result();
         }
 
         String result = "";
@@ -44,13 +57,15 @@ public final class KvStateMachine implements SnapshotStateMachine {
             }
             case GET -> result = data.getOrDefault(command.key(), "");
         }
-        if (command.clientId() != null && !command.clientId().isEmpty()) {
+        if (dedupeEnabled && command.clientId() != null && !command.clientId().isEmpty()) {
             dedupe.put(command.clientId(), new DedupeEntry(command.seq(), result));
         }
+        return result;
     }
 
     public String get(String key) { return data.get(key); }
     public String dedupeResult(String clientId, long seq) {
+        if (!dedupeEnabled) return null;
         DedupeEntry entry = dedupe.get(clientId);
         return entry != null && entry.seq() == seq ? entry.result() : null;
     }

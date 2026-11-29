@@ -38,6 +38,18 @@ final class KvStateMachineTest {
     }
 
     @Test
+    void disablingDedupeReappliesTheSameRequest() {
+        KvStateMachine state = new KvStateMachine(false);
+        state.apply(new LogEntry(1,
+            KvCommand.put("client-a", 1, "key", "first").encode()));
+        state.apply(new LogEntry(1,
+            KvCommand.put("client-a", 1, "key", "retry").encode()));
+
+        assertEquals("retry", state.get("key"));
+        assertTrue(state.dedupe().isEmpty());
+    }
+
+    @Test
     void dedupeTableSurvivesSnapshotRestore() {
         KvStateMachine original = new KvStateMachine();
         original.apply(new LogEntry(1, KvCommand.put("client-b", 12, "k", "v").encode()));

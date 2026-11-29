@@ -2,6 +2,7 @@ package io.raftkv.checker;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static io.raftkv.checker.HistoryOperation.Result;
@@ -194,6 +195,36 @@ final class LinearizabilityCheckerTest {
     }
 
     @Test
+    void treatsUnknownThenRetriedPutAsOneIdempotentRequest() {
+        List<HistoryOperation> validRetry = h(
+            HistoryOperation.outcomeUnknown("put-first", "retry-client", 1,
+                Type.PUT, "k", null, "old", 0, 4),
+            get("observe-first", "k", 5, 6, "old"),
+            putWithClient("put-newer", "newer-client", "k", "new", 7, 8),
+            HistoryOperation.completed("put-retry", "retry-client", 1,
+                Type.PUT, "k", null, "old", 9, 10, Result.writeOk()),
+            get("observe-final", "k", 11, 12, "new"));
+        List<HistoryOperation> staleRetry = new ArrayList<>(validRetry);
+        staleRetry.set(4, get("observe-final-bad", "k", 11, 12, "old"));
+
+        assertTrue(checker.check(validRetry).linearizable());
+        assertFalse(checker.check(staleRetry).linearizable());
+    }
+
+    @Test
+    void rejectsCasRetryThatDoesNotReturnTheMemoizedResult() {
+        List<HistoryOperation> duplicateCas = h(
+            HistoryOperation.outcomeUnknown("cas-first", "cas-client", 2,
+                Type.CAS, "k", null, "first", 0, 4),
+            get("cas-observe", "k", 5, 6, "first"),
+            putWithClient("cas-newer", "newer-client", "k", "newer", 7, 8),
+            HistoryOperation.completed("cas-retry", "cas-client", 2,
+                Type.CAS, "k", null, "first", 9, 10, Result.cas(false, "newer")));
+
+        assertFalse(checker.check(duplicateCas).linearizable());
+    }
+
+    @Test
     void partitionsIndependentRegistersByKey() {
         LinearizabilityChecker.CheckResult result = checker.check(h(
             put("key-a", "a", "one", 0, 1),
@@ -210,7 +241,12 @@ final class LinearizabilityCheckerTest {
 
     private static HistoryOperation put(String id, String key, String value,
                                         long invoke, long returned) {
-        return HistoryOperation.completed(id, "client-" + id, 1, Type.PUT, key, null,
+        return putWithClient(id, "client-" + id, key, value, invoke, returned);
+    }
+
+    private static HistoryOperation putWithClient(String id, String clientId, String key,
+                                                  String value, long invoke, long returned) {
+        return HistoryOperation.completed(id, clientId, 1, Type.PUT, key, null,
             value, invoke, returned, Result.writeOk());
     }
 

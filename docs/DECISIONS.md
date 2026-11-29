@@ -63,8 +63,14 @@
 ## ADR-0011: Per-Key Linearizability Search
 
 - **Context:** Simulator and chaos runs need a history oracle for the KV register without treating timeouts as failed operations or making histories intractable.
-- **Choice:** Record invoke/return times, operation arguments, results, client identity and sequence. Search each key independently with a memoized `(completed-operation set, register value)` state. A call with no observed return is an optional pending operation: it may be omitted or linearized after invocation, but no response is fabricated.
-- **Consequences:** Completed responses are checked against PUT/GET/DELETE/CAS semantics and real-time precedence. Each configured faulted seed is checked once; the hand-written corpus checks both accepted and rejected examples. See the run totals in `docs/results/phase5-linearizability-results-500.md` and the mutation matrix in `docs/results/mutation-table.md`.
+- **Choice:** Record invoke/return times, operation arguments, results, client identity and sequence. Search each key independently with a memoized `(completed-operation set, register value, dedupe results)` state. A call with no observed return is an optional pending operation: it may be omitted or linearized after invocation, but no response is fabricated. Repeated writes with the same `(clientId, seq)` must preserve the first applied result and state effect.
+- **Consequences:** Completed responses are checked against PUT/GET/DELETE/CAS semantics, idempotent retry behavior, and real-time precedence. Each configured faulted seed is checked once; the hand-written corpus checks both accepted and rejected examples. See the [500-seed](./results/phase5-linearizability-results-500.md) and [5,000-seed](./results/phase5-linearizability-results-5000.md) totals and the [production-path mutation matrix](./results/mutation-table.md).
+
+## ADR-0012: Simulator Log Indexing During Snapshot Compaction
+
+- **Context:** A durable snapshot may be recorded before the covered WAL prefix has been physically discarded. During this crash window, the in-memory log still begins at its previous `logStartIndex`, not necessarily at `lastIncludedIndex + 1`.
+- **Choice:** Simulator invariant checks map entries in `RaftNode.log()` using the durable WAL `logStartIndex`. The snapshot boundary is used only to describe compacted state, not as the retained-list offset until compaction advances the WAL start.
+- **Consequences:** Leader Completeness and Leader Append-Only checks remain correct during the durable-snapshot/pre-compaction state. Seed 731 is retained as a regression for this boundary case.
 
 ## Mutation Test Results
 

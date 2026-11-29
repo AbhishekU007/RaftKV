@@ -30,11 +30,16 @@ final class ElectionSimulationTest {
     void continuousFaultedClientWorkloadCommitsAcrossConfiguredSeeds() throws Exception {
         int seedCount = Integer.getInteger(
             "raftkv.simulationSeeds", DEFAULT_SIMULATION_SEEDS);
+        long seedStart = Integer.getInteger("raftkv.simulationSeedStart", 1);
+        long seedEnd = seedStart + seedCount;
         assertTrue(seedCount > 0, "simulation seed count must be positive");
         List<ElectionSimulation.WorkloadCoverage> runCoverage = new ArrayList<>();
         List<Long> committedIndices = new ArrayList<>();
         StringBuilder historyCsv = new StringBuilder(
-            "seed,node_count,operations,unknown_outcomes,history_checked,violations\n");
+            "seed,node_count,operations,unknown_outcomes,unknown_put,unknown_cas,"
+                + "unknown_delete,committed_probe_put,committed_probe_cas,"
+                + "committed_probe_delete,lost_probe_put,lost_probe_cas,"
+                + "lost_probe_delete,history_checked,violations\n");
         StringBuilder operationHistoryCsv = new StringBuilder(
             "seed,operation_id,client_id,sequence,type,key,expected,value,invoke_time,"
                 + "return_time,timeout_observed_at,outcome,result_value,"
@@ -44,7 +49,7 @@ final class ElectionSimulationTest {
             + "leader_change_during_replication,crash_wal_recovery,message_drops,"
             + "partition_exercised,snapshots_taken,snapshots_installed,"
             + "crash_during_snapshot_creation\n");
-        for (long seed = 1; seed <= seedCount; seed++) {
+        for (long seed = seedStart; seed < seedEnd; seed++) {
             int size = 3 + (int) (seed % 3) * 2;
             int writeCount = 20 + new Random(seed).nextInt(181);
             ElectionSimulation simulation = new ElectionSimulation(size, seed);
@@ -68,6 +73,21 @@ final class ElectionSimulationTest {
                 "seed=" + seed + " had a linearizability violation");
             assertTrue(coverage.unknownOutcomes() > 0,
                 "seed=" + seed + " did not record an outcome-unknown timeout");
+            assertEquals(1, coverage.unknownPutProbes(),
+                "seed=" + seed + " did not time out an isolated-leader PUT");
+            assertEquals(1, coverage.unknownCasProbes(),
+                "seed=" + seed + " did not time out an isolated-leader CAS");
+            assertEquals(1, coverage.unknownDeleteProbes(),
+                "seed=" + seed + " did not time out an isolated-leader DELETE");
+            assertEquals(1, coverage.committedUnknownPutProbes()
+                    + coverage.lostUnknownPutProbes(),
+                "seed=" + seed + " PUT probe outcome is unaccounted");
+            assertEquals(1, coverage.committedUnknownCasProbes()
+                    + coverage.lostUnknownCasProbes(),
+                "seed=" + seed + " CAS probe outcome is unaccounted");
+            assertEquals(1, coverage.committedUnknownDeleteProbes()
+                    + coverage.lostUnknownDeleteProbes(),
+                "seed=" + seed + " DELETE probe outcome is unaccounted");
             assertEquals(coverage.historyOperations(), simulation.clientHistory().size());
             assertEquals(4, simulation.clientHistory().stream()
                 .map(HistoryOperation::type).distinct().count(),
@@ -77,6 +97,15 @@ final class ElectionSimulationTest {
             historyCsv.append(seed).append(',').append(size).append(',')
                 .append(coverage.historyOperations()).append(',')
                 .append(coverage.unknownOutcomes()).append(',')
+                .append(coverage.unknownPutProbes()).append(',')
+                .append(coverage.unknownCasProbes()).append(',')
+                .append(coverage.unknownDeleteProbes()).append(',')
+                .append(coverage.committedUnknownPutProbes()).append(',')
+                .append(coverage.committedUnknownCasProbes()).append(',')
+                .append(coverage.committedUnknownDeleteProbes()).append(',')
+                .append(coverage.lostUnknownPutProbes()).append(',')
+                .append(coverage.lostUnknownCasProbes()).append(',')
+                .append(coverage.lostUnknownDeleteProbes()).append(',')
                 .append(coverage.historyChecked()).append(',')
                 .append(coverage.historyViolations()).append('\n');
             appendOperationHistory(operationHistoryCsv, seed, simulation.clientHistory());
@@ -136,7 +165,7 @@ final class ElectionSimulationTest {
     void seed2531FiveSecondTraceIsRecorded() throws Exception {
         ElectionSimulation simulation = new ElectionSimulation(5, 2531);
         simulation.run(5000);
-        Path trace = Path.of("../docs/results/seed2531-five-second-trace.txt");
+        Path trace = Path.of("build/reports/seed2531-five-second-trace.txt");
         Files.createDirectories(trace.getParent());
         StringBuilder report = new StringBuilder();
         report.append("seed=2531 size=5 horizonMs=5000 leaderCount=")
@@ -269,6 +298,33 @@ final class ElectionSimulationTest {
     }
 
     @Test
+    void leaderCompletenessUsesTheCommitSetAtEachLeadershipChange() {
+        int writes = 20 + new Random(621).nextInt(181);
+        ElectionSimulation simulation = new ElectionSimulation(3, 621);
+
+        ElectionSimulation.WorkloadCoverage coverage =
+            simulation.runFaultedWorkload(writes);
+
+        assertTrue(coverage.historyChecked());
+        assertEquals(0, coverage.historyViolations());
+        assertTrue(coverage.committedIndex() > 0);
+    }
+
+    @Test
+    void leaderCompletenessUsesWalStartWhileSnapshotCompactionIsPending() {
+        int writes = 20 + new Random(731).nextInt(181);
+        ElectionSimulation simulation = new ElectionSimulation(7, 731);
+
+        ElectionSimulation.WorkloadCoverage coverage =
+            simulation.runFaultedWorkload(writes);
+
+        assertTrue(coverage.snapshotsTaken() > 0);
+        assertTrue(coverage.crashDuringSnapshotCreation());
+        assertTrue(coverage.historyChecked());
+        assertEquals(0, coverage.historyViolations());
+    }
+
+    @Test
     void afterFaultsStopHealthyClustersElectAndCommitWithinBoundedTime() {
         for (int size : List.of(3, 5, 7)) {
             ElectionSimulation simulation = new ElectionSimulation(size, 7000 + size);
@@ -353,6 +409,24 @@ final class ElectionSimulationTest {
             .mapToLong(ElectionSimulation.WorkloadCoverage::historyOperations).sum();
         long unknownOutcomes = coverage.stream()
             .mapToLong(ElectionSimulation.WorkloadCoverage::unknownOutcomes).sum();
+        long unknownPut = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::unknownPutProbes).sum();
+        long unknownCas = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::unknownCasProbes).sum();
+        long unknownDelete = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::unknownDeleteProbes).sum();
+        long committedPut = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::committedUnknownPutProbes).sum();
+        long committedCas = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::committedUnknownCasProbes).sum();
+        long committedDelete = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::committedUnknownDeleteProbes).sum();
+        long lostPut = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::lostUnknownPutProbes).sum();
+        long lostCas = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::lostUnknownCasProbes).sum();
+        long lostDelete = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::lostUnknownDeleteProbes).sum();
         Path results = Path.of("../docs/results");
         Files.createDirectories(results);
         String reportName = "phase5-linearizability-results-" + seedCount;
@@ -366,6 +440,7 @@ final class ElectionSimulationTest {
             - Linearizability violations: %d
             - Client operations recorded: %d
             - Outcome-unknown operations with open-ended return times: %d
+            - Timed-out isolated-leader writes: PUT %d (%d later committed, %d lost); CAS %d (%d later committed, %d lost); DELETE %d (%d later committed, %d lost)
             - Per-seed checker counts and outcomes: [%s.csv](./%s.csv)
             - Recorded operation histories, including invoke/return times, arguments and results: [%s](./%s)
 
@@ -373,7 +448,9 @@ final class ElectionSimulationTest {
             leader changes, a node crash/recovery, and post-fault healing. The checker models
             PUT, GET, DELETE, and CAS operations; times out calls without inventing a response.
             """.formatted(seedCount, historiesChecked, violations, operations,
-                unknownOutcomes, reportName, reportName, historyName, historyName);
+                unknownOutcomes, unknownPut, committedPut, lostPut,
+                unknownCas, committedCas, lostCas, unknownDelete, committedDelete, lostDelete,
+                reportName, reportName, historyName, historyName);
         Files.writeString(results.resolve(reportName + ".md"), report);
     }
 

@@ -26,8 +26,54 @@ their focused failing runs, then restored before the passing suite. M11 models t
 observable result of skipping fsync with a volatile-only append; it does not claim that
 the host filesystem itself lost a write during the test.
 
-The complete `.\gradlew.bat test -PsimulationSeeds=500` run exited 0. Its mutation and
+## Prior Phase 5 Baseline (Before Phase 5b Probes)
+
+The earlier `.\gradlew.bat test -PsimulationSeeds=500` run exited 0. Its mutation and
 checker suites included 4 checker tests, 18 raft-core tests, and 17 simulator tests, all
 passing. The same run checked 500 simulated histories containing 89,591 operations, of
 which 541 had open-ended unknown outcomes; it found 0 violations. The checked operation
 records are in [the 500-seed history CSV](./phase5-linearizability-histories-500.csv).
+
+## Phase 5b: Production-Path Mutation Runs
+
+The simulator now selects faults through `-PsimulationMutation=...` and applies them
+through its client ReadIndex path or the production `KvStateMachine`. Each selected
+mutation was run across seeds 1–500 with the same 20–200-write faulted workload and
+linearizability history checker. A checker flag means at least one history for that seed
+was rejected; invariant flags include client deduplication and state-machine safety.
+
+| Production-path mutation | Seeds flagged by checker | Seeds flagged by invariants | Checker-only seeds | First detecting seed |
+|---|---:|---:|---:|---:|
+| Local GET bypasses ReadIndex, including from a deposed leader | 500 | 0 | 500 | 1 |
+| Disable dedupe in `KvStateMachine` | 500 | 500 | 0 | 1 |
+| Skip one committed apply on one node | 500 | 500 | 0 | 1 |
+| Acknowledge DELETE without applying it | 500 | 444 | 56 | 1 |
+| Serve a read before the committed entry is applied | 500 | 500 | 0 | 1 |
+
+The unmutated 500-seed run checked 500 histories with **0 violations**. The refreshed
+5,000-seed unmutated run checked 5,000 histories (917,047 operations, 20,183
+outcome-unknown calls) with **0 violations**. Its isolated-leader probes each timed out
+5,000 times; all 15,000 probe requests were later committed after retry, with none lost.
+The 500-seed baseline timed out 500 PUT, 500 CAS, and 500 DELETE probes; all 1,500 were
+later committed. The same probe schedule is included in each mutation run.
+
+Per-seed mutation outcomes and probe counts are committed as
+[local-read](./phase5b-mutation-local-read-500.csv),
+[dedupe-disabled](./phase5b-mutation-no-dedupe-500.csv),
+[skip-apply](./phase5b-mutation-skip-apply-500.csv),
+[delete-not-applied](./phase5b-mutation-delete-no-apply-500.csv), and
+[read-before-apply](./phase5b-mutation-read-before-apply-500.csv) CSVs.
+The baseline reports are [500 seeds](./phase5-linearizability-results-500.md) and
+[5,000 seeds](./phase5-linearizability-results-5000.md); the latter includes the
+per-seed CSV and gzip-compressed recorded operation-history CSV.
+
+The mutation runs use
+`.\gradlew.bat :sim:test --tests "*Phase5bMutationTest*" -PsimulationSeeds=500 -PsimulationMutation=all`.
+The harness issues actual client calls with repeated request identities; it does not
+inject preconstructed histories.
+
+The 500-seed replay report contains 92,591 recorded operations and 2,009
+outcome-unknown calls, including the 1,500 isolated-leader write probes. The 5,000-seed
+report contains 917,047 recorded operations and 20,183 outcome-unknown calls, including
+the 15,000 isolated-leader write probes. See the baseline report links above and their
+operation-history CSVs.

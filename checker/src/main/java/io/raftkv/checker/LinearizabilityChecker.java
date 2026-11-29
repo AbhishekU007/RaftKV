@@ -29,6 +29,19 @@ public final class LinearizabilityChecker {
             }
             byKey.computeIfAbsent(operation.key(), ignored -> new ArrayList<>()).add(operation);
         }
+        Map<RequestIdentity, HistoryOperation> requestShapes = new HashMap<>();
+        for (HistoryOperation operation : history) {
+            if (operation.type() == Type.GET) continue;
+            RequestIdentity identity = RequestIdentity.of(operation);
+            HistoryOperation previous = requestShapes.putIfAbsent(identity, operation);
+            if (previous != null && (previous.type() != operation.type()
+                || !previous.key().equals(operation.key())
+                || !Objects.equals(previous.expected(), operation.expected())
+                || !Objects.equals(previous.value(), operation.value()))) {
+                throw new IllegalArgumentException(
+                    "request identity has inconsistent arguments: " + identity);
+            }
+        }
 
         long explored = 0;
         for (List<HistoryOperation> operations : byKey.values()) {
@@ -68,12 +81,13 @@ public final class LinearizabilityChecker {
         }
 
         private boolean isLinearizable() {
-            return search(BigInteger.ZERO, null);
+            return search(BigInteger.ZERO, null, Map.of());
         }
 
-        private boolean search(BigInteger completed, String value) {
+        private boolean search(BigInteger completed, String value,
+                               Map<RequestIdentity, HistoryOperation.Result> dedupe) {
             if (completed.bitCount() == operations.size()) return true;
-            SearchState state = new SearchState(completed, value);
+            SearchState state = new SearchState(completed, value, dedupe);
             Boolean previous = memo.get(state);
             if (previous != null) return previous;
             exploredStates++;
@@ -85,20 +99,37 @@ public final class LinearizabilityChecker {
                 }
                 HistoryOperation operation = operations.get(i);
                 BigInteger after = completed.setBit(i);
+                RequestIdentity identity = operation.type() == Type.GET
+                    ? null : RequestIdentity.of(operation);
+                HistoryOperation.Result previousResult = identity == null
+                    ? null : dedupe.get(identity);
                 if (operation.outcomeUnknown()) {
-                    if (search(after, value)) {
+                    if (search(after, value, dedupe)) {
                         memo.put(state, true);
                         return true;
                     }
-                    String possibleValue = applyUnknown(operation, value);
-                    if (!Objects.equals(possibleValue, value)
-                        && search(after, possibleValue)) {
+                    if (previousResult != null) {
+                        continue;
+                    }
+                    Transition possible = apply(operation, value);
+                    Map<RequestIdentity, HistoryOperation.Result> appliedDedupe =
+                        withResult(dedupe, identity, possible.result());
+                    if (search(after, possible.value(), appliedDedupe)) {
                         memo.put(state, true);
                         return true;
                     }
                 } else {
+                    if (previousResult != null) {
+                        if (previousResult.equals(operation.result())
+                            && search(after, value, dedupe)) {
+                            memo.put(state, true);
+                            return true;
+                        }
+                        continue;
+                    }
                     Transition transition = applyCompleted(operation, value);
-                    if (transition != null && search(after, transition.value())) {
+                    if (transition != null && search(after, transition.value(),
+                        withResult(dedupe, identity, transition.result()))) {
                         memo.put(state, true);
                         return true;
                     }
@@ -110,34 +141,47 @@ public final class LinearizabilityChecker {
 
         private static Transition applyCompleted(HistoryOperation operation, String current) {
             HistoryOperation.Result result = operation.result();
+            Transition transition = apply(operation, current);
             return switch (operation.type()) {
-                case GET -> Objects.equals(current, result.value())
-                    ? new Transition(current) : null;
-                case PUT -> new Transition(operation.value());
-                case DELETE -> new Transition(null);
+                case GET -> Objects.equals(current, result.value()) ? transition : null;
+                case PUT, DELETE -> result.equals(transition.result()) ? transition : null;
                 case CAS -> {
-                    boolean success = Objects.equals(current, operation.expected());
-                    String resultValue = success ? operation.value() : current;
-                    if (result.casSuccess() != success
-                        || !Objects.equals(result.value(), resultValue)) {
-                        yield null;
-                    }
-                    yield new Transition(success ? operation.value() : current);
+                    yield result.equals(transition.result()) ? transition : null;
                 }
             };
         }
 
-        private static String applyUnknown(HistoryOperation operation, String current) {
+        private static Transition apply(HistoryOperation operation, String current) {
             return switch (operation.type()) {
-                case PUT -> operation.value();
-                case DELETE -> null;
-                case CAS -> Objects.equals(current, operation.expected())
-                    ? operation.value() : current;
-                case GET -> current;
+                case GET -> new Transition(current, HistoryOperation.Result.read(current));
+                case PUT -> new Transition(operation.value(),
+                    HistoryOperation.Result.writeOk());
+                case DELETE -> new Transition(null, HistoryOperation.Result.writeOk());
+                case CAS -> {
+                    boolean success = Objects.equals(current, operation.expected());
+                    String resultValue = success ? operation.value() : current;
+                    yield new Transition(success ? operation.value() : current,
+                        HistoryOperation.Result.cas(success, resultValue));
+                }
             };
+        }
+
+        private static Map<RequestIdentity, HistoryOperation.Result> withResult(
+            Map<RequestIdentity, HistoryOperation.Result> dedupe,
+            RequestIdentity identity, HistoryOperation.Result result) {
+            if (identity == null) return dedupe;
+            Map<RequestIdentity, HistoryOperation.Result> next = new HashMap<>(dedupe);
+            next.put(identity, result);
+            return Map.copyOf(next);
         }
     }
 
-    private record SearchState(BigInteger completed, String value) {}
-    private record Transition(String value) {}
+    private record SearchState(BigInteger completed, String value,
+                               Map<RequestIdentity, HistoryOperation.Result> dedupe) {}
+    private record RequestIdentity(String clientId, long sequence) {
+        private static RequestIdentity of(HistoryOperation operation) {
+            return new RequestIdentity(operation.clientId(), operation.sequence());
+        }
+    }
+    private record Transition(String value, HistoryOperation.Result result) {}
 }

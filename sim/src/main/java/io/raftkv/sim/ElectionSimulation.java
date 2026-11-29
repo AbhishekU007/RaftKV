@@ -1,11 +1,13 @@
 package io.raftkv.sim;
 
 import io.raftkv.core.LogEntry;
+import io.raftkv.core.MessageTypes.RequestVote;
 import io.raftkv.core.RaftNode;
 import io.raftkv.core.SnapshotStateMachine;
 import io.raftkv.checker.HistoryOperation;
 import io.raftkv.checker.LinearizabilityChecker;
 import io.raftkv.statemachine.KvCommand;
+import io.raftkv.statemachine.KvStateMachine;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -42,10 +44,15 @@ public final class ElectionSimulation {
     private final SimulatedClock clock;
     private final SimulatedTransport transport;
     private final long seed;
+    private final SimulationMutation mutation;
     private final List<String> eventLog = new ArrayList<>();
     private final List<HistoryOperation> clientHistory = new ArrayList<>();
     private final List<ClientCall> clientCalls = new ArrayList<>();
     private final Map<String, Map<Long, LeaderLog>> leaderLogHistory = new HashMap<>();
+    private final Map<LeaderTerm, Map<Long, CommittedEntry>> committedAtLeadership =
+        new LinkedHashMap<>();
+    private final Set<String> invariantViolations = new LinkedHashSet<>();
+    private final Map<String, String> unknownWriteProbes = new LinkedHashMap<>();
     private Map<String, InvariantState> lastValidatedState = Map.of();
     private boolean workloadStarted;
     private boolean leaderChangeDuringReplication;
@@ -56,8 +63,15 @@ public final class ElectionSimulation {
     private int submittedWrites;
     private int walRecoveries;
     private int snapshotCrashRecoveries;
+    private String mutationTargetNode;
+    private String isolatedNodeId;
 
     public ElectionSimulation(int size, long seed) {
+        this(size, seed, SimulationMutation.NONE);
+    }
+
+    public ElectionSimulation(int size, long seed, SimulationMutation mutation) {
+        this.mutation = Objects.requireNonNull(mutation, "mutation");
         this.seed = seed;
         this.clock = new SimulatedClock();
         this.transport = new SimulatedTransport(clock, seed);
@@ -125,6 +139,25 @@ public final class ElectionSimulation {
         }
         schedule.add(new ScheduledCall(partitionAt, callId,
             HistoryOperation.Type.GET, "sim-key-0", null, null, 1));
+        callId++;
+        for (HistoryOperation.Type type : List.of(
+            HistoryOperation.Type.PUT, HistoryOperation.Type.CAS,
+            HistoryOperation.Type.DELETE)) {
+            String clientId = "SIM_UNKNOWN_PROBE:" + seed + ":" + type;
+            String key = "sim-unknown-probe-" + type.name().toLowerCase();
+            String value = switch (type) {
+                case PUT, CAS -> "probe-value-" + type.name().toLowerCase();
+                case GET, DELETE -> null;
+            };
+            unknownWriteProbes.put(clientId, type.name());
+            schedule.add(new ScheduledCall(partitionAt + WORKLOAD_TICK_MILLIS,
+                callId++, type, key, null, value, 100,
+                clientId, "@isolated", false));
+            schedule.add(new ScheduledCall(
+                partitionAt + partitionDuration + WORKLOAD_TICK_MILLIS,
+                callId++, type, key, null, value, CLIENT_TIMEOUT_MILLIS,
+                clientId, null, false));
+        }
         schedule.sort(Comparator.comparingInt(ScheduledCall::scheduledAt)
             .thenComparingInt(ScheduledCall::id));
         int nextCall = 0;
@@ -135,6 +168,7 @@ public final class ElectionSimulation {
              elapsed += WORKLOAD_TICK_MILLIS) {
             if (elapsed == partitionAt) {
                 partitionedNode = isolateCurrentLeader(workloadRandom);
+                isolatedNodeId = partitionedNode;
             }
             if (elapsed == partitionAt + partitionDuration) {
                 transport.heal();
@@ -192,16 +226,28 @@ public final class ElectionSimulation {
         }
         if (leaderCount() != 1) {
             throw new AssertionError("seed=" + seed
-                + " did not quiesce to exactly one leader after faults stopped");
+                + " did not quiesce to exactly one leader after faults stopped; mutation="
+                + mutation + ", clock=" + clock.millis()
+                + ", nodes=" + nodes.values().stream()
+                    .map(node -> node.nodeId() + ":" + node.role() + "/t"
+                        + node.currentTerm() + "/commit" + node.commitIndex())
+                    .toList()
+                + ", traceTail=" + String.join("\n", eventLog.stream()
+                    .skip(Math.max(0, eventLog.size() - 40L)).toList()));
         }
         if (committedClientWriteCount() == 0) {
             throw new AssertionError("seed=" + seed + " committed no client writes");
+        }
+        storages.values().forEach(InMemoryStorage::disarmSnapshotCrash);
+        runMutationCanary();
+        for (ClientCall call : clientCalls) {
+            if (!call.finished) finishUnknown(call);
         }
         LinearizabilityChecker.CheckResult historyResult =
             new LinearizabilityChecker().check(clientHistory);
         clientHistoryChecked = true;
         if (!historyResult.linearizable()) clientHistoryViolations++;
-        if (!historyResult.linearizable()) {
+        if (!historyResult.linearizable() && mutation == SimulationMutation.NONE) {
             throw new AssertionError("seed=" + seed + " produced non-linearizable history: "
                 + clientHistory);
         }
@@ -219,7 +265,7 @@ public final class ElectionSimulation {
             appliedEntries.get(id).clear();
         }
         SimulationStateMachine stateMachine =
-            new SimulationStateMachine(appliedEntries.get(id));
+            new SimulationStateMachine(id, appliedEntries.get(id));
         stateMachines.put(id, stateMachine);
         return new RaftNode(id, peers, clock, transport, storage,
             new SeededRandom(seed + id.hashCode())).attachStateMachine(stateMachine);
@@ -267,16 +313,146 @@ public final class ElectionSimulation {
         recoverSnapshotCrashes();
     }
 
-    private void invoke(ScheduledCall scheduled) {
+    private void runMutationCanary() {
+        switch (mutation) {
+            case NONE -> { }
+            case LOCAL_READ_WITHOUT_READ_INDEX -> exerciseStaleLocalRead();
+            case DISABLE_DEDUPE -> exerciseDuplicatePutAndCas();
+            case SKIP_COMMITTED_APPLY -> {
+                mutationTargetNode = requireLeader().nodeId();
+                runCanaryCall(HistoryOperation.Type.PUT, "mutation-skip-apply",
+                    null, "committed", "mutation-skip-client", null);
+                runCanaryCall(HistoryOperation.Type.GET, "mutation-skip-apply",
+                    null, null, null, null);
+            }
+            case ACK_DELETE_WITHOUT_APPLY -> {
+                mutationTargetNode = requireLeader().nodeId();
+                runCanaryCall(HistoryOperation.Type.PUT, "mutation-delete",
+                    null, "before-delete", "mutation-delete-put", null);
+                settle(100);
+                runCanaryCall(HistoryOperation.Type.DELETE, "mutation-delete",
+                    null, null, "mutation-delete-client", null);
+                runCanaryCall(HistoryOperation.Type.GET, "mutation-delete",
+                    null, null, null, null);
+            }
+            case READ_BEFORE_APPLY -> {
+                mutationTargetNode = requireLeader().nodeId();
+                runCanaryCall(HistoryOperation.Type.PUT, "mutation-read-before-apply",
+                    null, "committed", "mutation-read-client", null);
+                runCanaryCall(HistoryOperation.Type.GET, "mutation-read-before-apply",
+                    null, null, null, null);
+            }
+        }
+    }
+
+    private void exerciseDuplicatePutAndCas() {
+        String putClient = "mutation-put-retry:" + seed;
+        runCanaryCall(HistoryOperation.Type.PUT, "mutation-put-retry",
+            null, "original", putClient, null);
+        runCanaryCall(HistoryOperation.Type.PUT, "mutation-put-retry",
+            null, "newer", "mutation-put-newer:" + seed, null);
+        runCanaryCall(HistoryOperation.Type.PUT, "mutation-put-retry",
+            null, "original", putClient, null);
+        runCanaryCall(HistoryOperation.Type.GET, "mutation-put-retry",
+            null, null, null, null);
+
+        String casClient = "mutation-cas-retry:" + seed;
+        runCanaryCall(HistoryOperation.Type.CAS, "mutation-cas-retry",
+            null, "cas-original", casClient, null);
+        runCanaryCall(HistoryOperation.Type.PUT, "mutation-cas-retry",
+            null, "cas-newer", "mutation-cas-newer:" + seed, null);
+        runCanaryCall(HistoryOperation.Type.CAS, "mutation-cas-retry",
+            null, "cas-original", casClient, null);
+        runCanaryCall(HistoryOperation.Type.GET, "mutation-cas-retry",
+            null, null, null, null);
+    }
+
+    private void exerciseStaleLocalRead() {
+        RaftNode oldLeader = requireLeader();
+        String key = "mutation-deposed-read";
+        runCanaryCall(HistoryOperation.Type.PUT, key, null, "old",
+            "mutation-stale-old:" + seed, null);
+        for (String peer : storages.keySet()) {
+            if (!peer.equals(oldLeader.nodeId())) transport.cut(oldLeader.nodeId(), peer);
+        }
+        isolatedNodeId = oldLeader.nodeId();
+        partitionExercised = true;
+        RaftNode newLeader = null;
+        for (int elapsed = 0; elapsed < 10_000 && newLeader == null; elapsed += 10) {
+            step(10);
+            newLeader = currentLeaderExcept(oldLeader.nodeId());
+        }
+        if (newLeader == null) {
+            transport.heal();
+            throw new IllegalStateException("Mutation canary could not elect a majority leader");
+        }
+        runCanaryCall(HistoryOperation.Type.PUT, key, null, "new",
+            "mutation-stale-new:" + seed, null);
+        newLeader = currentLeaderExcept(oldLeader.nodeId());
+        if (newLeader != null && newLeader.currentTerm() > oldLeader.currentTerm()) {
+            long lastLogIndex = storages.get(newLeader.nodeId()).lastLogIndex();
+            oldLeader.onMessage(newLeader.nodeId(), new RequestVote(
+                newLeader.currentTerm(), newLeader.nodeId(),
+                lastLogIndex, storages.get(newLeader.nodeId()).termAt(lastLogIndex)));
+        }
+        runCanaryCall(HistoryOperation.Type.GET, key, null, null,
+            null, oldLeader.nodeId());
+        transport.heal();
+        settle(500);
+    }
+
+    private ClientCall runCanaryCall(HistoryOperation.Type type, String key,
+                                     String expected, String value, String clientId,
+                                     String preferredNode) {
+        int id = 1_000_000 + clientCalls.size();
+        ScheduledCall scheduled = new ScheduledCall(0, id, type, key, expected, value,
+            CLIENT_TIMEOUT_MILLIS, clientId, preferredNode, false);
+        ClientCall call = invoke(scheduled);
+        awaitCall(call, CLIENT_TIMEOUT_MILLIS + 2_000);
+        return call;
+    }
+
+    private void awaitCall(ClientCall call, long maximumMillis) {
+        for (long elapsed = 0; elapsed < maximumMillis && !call.finished; elapsed += 10) {
+            advanceClientCalls();
+            if (!call.finished) step(10);
+            if (!call.finished) advanceClientCalls();
+        }
+        if (!call.finished) finishUnknown(call);
+    }
+
+    private void settle(long milliseconds) {
+        for (long elapsed = 0; elapsed < milliseconds; elapsed += 10) step(10);
+    }
+
+    private RaftNode requireLeader() {
+        RaftNode leader = currentLeader();
+        if (leader == null) throw new IllegalStateException("Mutation canary requires a leader");
+        return leader;
+    }
+
+    private RaftNode currentLeaderExcept(String excludedNode) {
+        return nodes.values().stream()
+            .filter(node -> !node.nodeId().equals(excludedNode)
+                && node.role() == RaftNode.Role.LEADER
+                && !transport.isDown(node.nodeId()))
+            .max(Comparator.comparingLong(RaftNode::currentTerm))
+            .orElse(null);
+    }
+
+    private ClientCall invoke(ScheduledCall scheduled) {
         String id = "sim-" + seed + "-op-" + scheduled.id();
-        String clientId = scheduled.type() == HistoryOperation.Type.PUT
-            ? CLIENT_WRITE_PREFIX + seed + ":" + scheduled.id()
-            : CLIENT_PREFIX + seed + ":" + scheduled.id();
+        String clientId = scheduled.clientIdOverride() != null
+            ? scheduled.clientIdOverride()
+            : scheduled.type() == HistoryOperation.Type.PUT
+                ? CLIENT_WRITE_PREFIX + seed + ":" + scheduled.id()
+                : CLIENT_PREFIX + seed + ":" + scheduled.id();
         ClientCall call = new ClientCall(id, clientId, scheduled, clock.millis());
         clientCalls.add(call);
         eventLog.add(clock.millis() + ":client-invoke:" + id + ":"
             + scheduled.type() + ":" + scheduled.key());
         driveClientCall(call);
+        return call;
     }
 
     private void advanceClientCalls() {
@@ -292,8 +468,20 @@ public final class ElectionSimulation {
 
     private void driveClientCall(ClientCall call) {
         if (call.finished) return;
-        RaftNode leader = currentLeader();
+        RaftNode leader = call.preferredNode == null ? null : nodes.get(
+            "@isolated".equals(call.preferredNode) ? isolatedNodeId : call.preferredNode);
+        if (leader == null || (call.preferredNode == null
+            && (leader.role() != RaftNode.Role.LEADER || transport.isDown(leader.nodeId())))) {
+            leader = currentLeader();
+        }
         if (call.type == HistoryOperation.Type.GET) {
+            if (mutation == SimulationMutation.LOCAL_READ_WITHOUT_READ_INDEX) {
+                if (leader != null && !transport.isDown(leader.nodeId())) {
+                    finish(call, HistoryOperation.Result.read(
+                        stateMachines.get(leader.nodeId()).get(call.key)));
+                }
+                return;
+            }
             if (call.readId != null) {
                 RaftNode readLeader = nodes.get(call.readNode);
                 if (leader == readLeader && readLeader != null
@@ -302,6 +490,7 @@ public final class ElectionSimulation {
                     if (readIndex.isPresent() && readLeader.lastApplied() >= readIndex.getAsLong()) {
                         finish(call, HistoryOperation.Result.read(
                             stateMachines.get(readLeader.nodeId()).get(call.key)));
+                        stateMachines.get(readLeader.nodeId()).flushDeferredApply();
                     }
                     return;
                 }
@@ -318,22 +507,35 @@ public final class ElectionSimulation {
 
         if (leader == null) return;
         String appliedResult = stateMachines.get(leader.nodeId())
-            .dedupeResult(call.clientId, 1);
+            .dedupeResult(call.clientId, call.sequence);
         if (appliedResult != null) {
             finish(call, resultFor(call.type, appliedResult));
             return;
         }
+        if (call.submitted) {
+            SimulationStateMachine submittedState = stateMachines.get(call.targetNode);
+            if (submittedState != null
+                && nodes.get(call.targetNode).lastApplied() >= call.targetIndex) {
+                String result = submittedState.resultAt(
+                    call.targetIndex, call.clientId, call.sequence);
+                if (result != null) {
+                    finish(call, resultFor(call.type, result));
+                    return;
+                }
+            }
+        }
         if (clock.millis() < call.nextAttemptAt) return;
 
         KvCommand command = switch (call.type) {
-            case PUT -> KvCommand.put(call.clientId, 1, call.key, call.value);
-            case DELETE -> KvCommand.delete(call.clientId, 1, call.key);
-            case CAS -> KvCommand.cas(call.clientId, 1, call.key,
+            case PUT -> KvCommand.put(call.clientId, call.sequence, call.key, call.value);
+            case DELETE -> KvCommand.delete(call.clientId, call.sequence, call.key);
+            case CAS -> KvCommand.cas(call.clientId, call.sequence, call.key,
                 call.expected, call.value);
             case GET -> throw new IllegalStateException("GET is handled through ReadIndex");
         };
         if (leader.propose(command.encode())) {
-            if (call.type == HistoryOperation.Type.PUT && !call.submitted) {
+            if (call.type == HistoryOperation.Type.PUT && call.countsWorkloadWrite
+                && !call.submitted) {
                 submittedWrites++;
             }
             call.submitted = true;
@@ -359,13 +561,14 @@ public final class ElectionSimulation {
             return HistoryOperation.Result.cas(false,
                 "null".equals(value) ? null : value);
         }
-        throw new IllegalStateException("Unexpected CAS result: " + stateMachineResult);
+        throw new IllegalStateException("Unexpected CAS result for " + type
+            + ": " + stateMachineResult);
     }
 
     private void finish(ClientCall call, HistoryOperation.Result result) {
         call.finished = true;
-        long sequence = call.type == HistoryOperation.Type.GET ? 0 : 1;
-        clientHistory.add(HistoryOperation.completed(call.id, call.clientId, sequence, call.type,
+        clientHistory.add(HistoryOperation.completed(call.id, call.clientId, call.sequence,
+            call.type,
             call.key, call.expected, call.value, call.invokeTime, clock.millis(), result));
         eventLog.add(clock.millis() + ":client-return:" + call.id + ":" + result);
     }
@@ -376,8 +579,7 @@ public final class ElectionSimulation {
             if (readLeader != null) readLeader.cancelReadIndex(call.readId);
         }
         call.finished = true;
-        long sequence = call.type == HistoryOperation.Type.GET ? 0 : 1;
-        clientHistory.add(HistoryOperation.outcomeUnknown(call.id, call.clientId, sequence,
+        clientHistory.add(HistoryOperation.outcomeUnknown(call.id, call.clientId, call.sequence,
             call.type, call.key, call.expected, call.value, call.invokeTime, clock.millis()));
         eventLog.add(clock.millis() + ":client-timeout-unknown:" + call.id);
     }
@@ -546,24 +748,38 @@ public final class ElectionSimulation {
     public void checkAllInvariants() {
         String persistenceViolation = transport.firstPersistenceViolation();
         if (persistenceViolation != null) {
-            throw new InvariantViolation("Persistence Before Reply", persistenceViolation);
+            recordInvariant(new InvariantViolation(
+                "Persistence Before Reply", persistenceViolation));
         }
         for (InMemoryStorage storage : storages.values()) {
-            checkSnapshotDurability(storage.snapshot().lastIncludedIndex(),
-                storage.compactedThroughIndex());
+            runInvariant(() -> checkSnapshotDurability(
+                storage.snapshot().lastIncludedIndex(), storage.compactedThroughIndex()));
         }
         for (SimulationStateMachine stateMachine : stateMachines.values()) {
-            stateMachine.checkExactlyOnce();
+            runInvariant(stateMachine::checkExactlyOnce);
         }
         Map<String, InvariantState> state = invariantState();
         // A repeated heartbeat with unchanged Raft state reuses the prior full check.
         if (state.equals(lastValidatedState)) return;
-        checkElectionSafety();
-        checkLeaderAppendOnly();
-        checkLogMatching();
-        checkLeaderCompleteness();
-        checkStateMachineSafety();
+        runInvariant(this::checkElectionSafety);
+        runInvariant(this::checkLeaderAppendOnly);
+        runInvariant(this::checkLogMatching);
+        runInvariant(this::checkLeaderCompleteness);
+        runInvariant(this::checkStateMachineSafety);
         lastValidatedState = state;
+    }
+
+    private void runInvariant(Runnable check) {
+        try {
+            check.run();
+        } catch (InvariantViolation violation) {
+            recordInvariant(violation);
+        }
+    }
+
+    private void recordInvariant(InvariantViolation violation) {
+        if (mutation == SimulationMutation.NONE) throw violation;
+        invariantViolations.add(violation.invariant());
     }
 
     private Map<String, InvariantState> invariantState() {
@@ -583,8 +799,8 @@ public final class ElectionSimulation {
             if (node.commitIndex() > previousCommit
                 && storages.get(node.nodeId()).termAt(node.commitIndex())
                     != node.currentTerm()) {
-                throw new InvariantViolation("Current-Term Commit Rule",
-                    "leader advanced commitIndex to a prior-term or missing entry");
+                recordInvariant(new InvariantViolation("Current-Term Commit Rule",
+                    "leader advanced commitIndex to a prior-term or missing entry"));
             }
         }
     }
@@ -595,6 +811,12 @@ public final class ElectionSimulation {
                 && (beforeRole != RaftNode.Role.LEADER || beforeTerm != node.currentTerm())
                 && hasUncommittedClientWrite()) {
                 leaderChangeDuringReplication = true;
+            }
+            if (node.role() == RaftNode.Role.LEADER
+                && (beforeRole != RaftNode.Role.LEADER || beforeTerm != node.currentTerm())) {
+                committedAtLeadership.put(
+                    new LeaderTerm(node.nodeId(), node.currentTerm()),
+                    committedEntriesAtLeadership());
             }
             eventLog.add(clock.millis() + ":transition:" + node.nodeId() + ":"
                 + beforeRole + "->" + node.role() + ":term " + beforeTerm + "->"
@@ -663,17 +885,16 @@ public final class ElectionSimulation {
             if (transport.isDown(node.nodeId()) || node.role() != RaftNode.Role.LEADER) continue;
             Map<Long, LeaderLog> terms =
                 leaderLogHistory.computeIfAbsent(node.nodeId(), ignored -> new HashMap<>());
-            long snapshotIndex = storages.get(node.nodeId()).snapshot().lastIncludedIndex();
-            LeaderLog current = new LeaderLog(snapshotIndex,
-                storages.get(node.nodeId()).snapshot().lastIncludedTerm(), node.log());
+            InMemoryStorage.DurableState durable = storages.get(node.nodeId()).durableState();
+            LeaderLog current = new LeaderLog(durable.logStartIndex(), node.log());
             LeaderLog before = terms.putIfAbsent(node.currentTerm(), current);
-            if (before != null && before.snapshotIndex > current.snapshotIndex) {
+            if (before != null && before.logStartIndex > current.logStartIndex) {
                 throw new InvariantViolation("Leader Append-Only",
-                    "leader " + node.nodeId() + " regressed its snapshot boundary in term "
+                    "leader " + node.nodeId() + " regressed its WAL start index in term "
                         + node.currentTerm());
             }
             if (before != null) {
-                long firstCompared = Math.max(before.snapshotIndex, current.snapshotIndex) + 1;
+                long firstCompared = Math.max(before.logStartIndex, current.logStartIndex);
                 long lastCompared = Math.min(before.lastIndex(), current.lastIndex());
                 for (long index = firstCompared; index <= lastCompared; index++) {
                     if (!before.entryAt(index).equals(current.entryAt(index))) {
@@ -738,31 +959,48 @@ public final class ElectionSimulation {
     }
 
     private void checkLeaderCompleteness() {
-        Map<Long, LogEntry> committed = new HashMap<>();
+        for (Map.Entry<LeaderTerm, Map<Long, CommittedEntry>> election
+            : committedAtLeadership.entrySet()) {
+            RaftNode node = nodes.get(election.getKey().nodeId());
+            if (node == null) continue;
+            for (Map.Entry<Long, CommittedEntry> entry : election.getValue().entrySet()) {
+                long index = entry.getKey();
+                LogEntry committedEntry = entry.getValue().entry();
+                if (election.getKey().term() <= committedEntry.term()) continue;
+                if (!nodeContainsEntry(node, index, committedEntry)) {
+                    throw new InvariantViolation("Leader Completeness",
+                        "seed=" + seed + ", later leader " + node.nodeId()
+                            + " (term " + election.getKey().term()
+                            + ") lacks previously committed index " + index
+                            + " observed on " + entry.getValue().nodeId()
+                            + " (term=" + entry.getValue().term()
+                            + ", commitIndex=" + entry.getValue().commitIndex() + ")"
+                            + " (snapshot=" + storages.get(node.nodeId()).snapshot()
+                                .lastIncludedIndex() + ", lastLog="
+                                + storages.get(node.nodeId()).lastLogIndex()
+                                + ", applied=" + appliedEntries.get(node.nodeId()).size()
+                                + ", leaderLog="
+                                + node.log() + ", committedEntry=" + committedEntry
+                                + ", traceTail=" + String.join("\n", eventLog.stream()
+                                    .skip(Math.max(0, eventLog.size() - 40L)).toList())
+                                + ")");
+                }
+            }
+        }
+    }
+
+    private Map<Long, CommittedEntry> committedEntriesAtLeadership() {
+        Map<Long, CommittedEntry> committed = new HashMap<>();
         for (RaftNode node : nodes.values()) {
             if (transport.isDown(node.nodeId())) continue;
             List<LogEntry> history = appliedEntries.get(node.nodeId());
             int through = (int) Math.min(node.commitIndex(), history.size());
             for (int index = 0; index < through; index++) {
-                committed.putIfAbsent((long) index + 1, history.get(index));
+                committed.putIfAbsent((long) index + 1, new CommittedEntry(
+                    node.nodeId(), node.currentTerm(), node.commitIndex(), history.get(index)));
             }
         }
-        for (RaftNode node : nodes.values()) {
-            if (transport.isDown(node.nodeId()) || node.role() != RaftNode.Role.LEADER) continue;
-            List<LogEntry> history = appliedEntries.get(node.nodeId());
-            for (Map.Entry<Long, LogEntry> entry : committed.entrySet()) {
-                long index = entry.getKey();
-                if (node.currentTerm() <= entry.getValue().term()) continue;
-                if (!nodeContainsEntry(node, index, entry.getValue())) {
-                    throw new InvariantViolation("Leader Completeness",
-                        "later leader " + node.nodeId() + " lacks committed index " + index
-                            + " (snapshot=" + storages.get(node.nodeId()).snapshot()
-                                .lastIncludedIndex() + ", lastLog="
-                                + storages.get(node.nodeId()).lastLogIndex()
-                                + ", applied=" + history.size() + ")");
-                }
-            }
-        }
+        return Map.copyOf(committed);
     }
 
     private boolean nodeContainsEntry(RaftNode node, long index, LogEntry expected) {
@@ -772,12 +1010,14 @@ public final class ElectionSimulation {
             return index <= history.size() && expected.equals(history.get((int) index - 1));
         }
         if (index > storage.lastLogIndex()) return false;
-        long offset = index - storage.snapshot().lastIncludedIndex() - 1;
+        long offset = index - storage.durableState().logStartIndex();
         return expected.equals(node.log().get((int) offset));
     }
 
     private void checkStateMachineSafety() {
         Map<Long, LogEntry> appliedByIndex = new HashMap<>();
+        List<RaftNode> activeNodes = nodes.values().stream()
+            .filter(node -> !transport.isDown(node.nodeId())).toList();
         for (RaftNode node : nodes.values()) {
             if (transport.isDown(node.nodeId())) continue;
             List<LogEntry> history = appliedEntries.get(node.nodeId());
@@ -791,6 +1031,21 @@ public final class ElectionSimulation {
                 if (existing != null && !existing.equals(entry)) {
                     throw new InvariantViolation("State Machine Safety",
                         "nodes applied different entries at index " + index);
+                }
+            }
+            for (int i = 0; i < activeNodes.size(); i++) {
+                RaftNode left = activeNodes.get(i);
+                for (int j = i + 1; j < activeNodes.size(); j++) {
+                    RaftNode right = activeNodes.get(j);
+                    if (left.lastApplied() != right.lastApplied()) continue;
+                    SimulationStateMachine leftMachine = stateMachines.get(left.nodeId());
+                    SimulationStateMachine rightMachine = stateMachines.get(right.nodeId());
+                    if (!leftMachine.values().equals(rightMachine.values())
+                        || !leftMachine.dedupe().equals(rightMachine.dedupe())) {
+                        throw new InvariantViolation("State Machine Safety",
+                            "nodes " + left.nodeId() + " and " + right.nodeId()
+                                + " have different state at applied index " + left.lastApplied());
+                    }
                 }
             }
         }
@@ -847,6 +1102,22 @@ public final class ElectionSimulation {
         return committed.size();
     }
 
+    private boolean isRequestCommitted(String clientId) {
+        for (RaftNode node : nodes.values()) {
+            List<LogEntry> history = appliedEntries.get(node.nodeId());
+            int limit = (int) Math.min(node.commitIndex(), history.size());
+            for (int i = 0; i < limit; i++) {
+                try {
+                    KvCommand command = KvCommand.decode(history.get(i).command());
+                    if (clientId.equals(command.clientId()) && command.seq() == 1) return true;
+                } catch (IllegalArgumentException notAKeyValueCommand) {
+                    // Internal Raft entries are not client requests.
+                }
+            }
+        }
+        return false;
+    }
+
     private WorkloadCoverage workloadCoverage() {
         long truncations = storages.values().stream()
             .mapToLong(InMemoryStorage::logTruncations).sum();
@@ -854,14 +1125,36 @@ public final class ElectionSimulation {
             .mapToLong(InMemoryStorage::snapshotsTaken).sum();
         long snapshotsInstalled = storages.values().stream()
             .mapToLong(InMemoryStorage::snapshotsInstalled).sum();
+        ProbeStats putProbes = probeStats("PUT");
+        ProbeStats casProbes = probeStats("CAS");
+        ProbeStats deleteProbes = probeStats("DELETE");
         return new WorkloadCoverage(requestedWrites, submittedWrites,
             maximumCommitIndex(), committedClientWriteCount(), truncations,
             leaderChangeDuringReplication, walRecoveries > 0, transport.seededDropCount(),
             partitionExercised, snapshotsTaken, snapshotsInstalled,
             snapshotCrashRecoveries > 0, clientHistory.size(),
             (int) clientHistory.stream().filter(HistoryOperation::outcomeUnknown).count(),
-            clientHistoryChecked, clientHistoryViolations);
+            clientHistoryChecked, clientHistoryViolations, invariantViolations.size(),
+            putProbes.unknown(), casProbes.unknown(), deleteProbes.unknown(),
+            putProbes.committed(), casProbes.committed(), deleteProbes.committed(),
+            putProbes.lost(), casProbes.lost(), deleteProbes.lost());
     }
+
+    private ProbeStats probeStats(String type) {
+        int unknown = 0;
+        int committed = 0;
+        for (Map.Entry<String, String> probe : unknownWriteProbes.entrySet()) {
+            if (!type.equals(probe.getValue())) continue;
+            boolean timedOut = clientHistory.stream().anyMatch(operation ->
+                operation.clientId().equals(probe.getKey()) && operation.outcomeUnknown());
+            if (!timedOut) continue;
+            unknown++;
+            if (isRequestCommitted(probe.getKey())) committed++;
+        }
+        return new ProbeStats(unknown, committed, unknown - committed);
+    }
+
+    private record ProbeStats(int unknown, int committed, int lost) {}
 
     public record WorkloadCoverage(int requestedWrites, int submittedWrites,
                                    long committedIndex, int committedWrites,
@@ -872,11 +1165,28 @@ public final class ElectionSimulation {
                                    long snapshotsInstalled,
                                    boolean crashDuringSnapshotCreation,
                                    int historyOperations, int unknownOutcomes,
-                                   boolean historyChecked, long historyViolations) {}
+                                   boolean historyChecked, long historyViolations,
+                                   int invariantViolations,
+                                   int unknownPutProbes, int unknownCasProbes,
+                                   int unknownDeleteProbes,
+                                   int committedUnknownPutProbes,
+                                   int committedUnknownCasProbes,
+                                   int committedUnknownDeleteProbes,
+                                   int lostUnknownPutProbes,
+                                   int lostUnknownCasProbes,
+                                   int lostUnknownDeleteProbes) {}
 
     private record ScheduledCall(int scheduledAt, int id, HistoryOperation.Type type,
                                  String key, String expected, String value,
-                                 long timeoutMillis) {}
+                                 long timeoutMillis, String clientIdOverride,
+                                 String preferredNode, boolean countsWorkloadWrite) {
+        private ScheduledCall(int scheduledAt, int id, HistoryOperation.Type type,
+                              String key, String expected, String value,
+                              long timeoutMillis) {
+            this(scheduledAt, id, type, key, expected, value, timeoutMillis,
+                null, null, true);
+        }
+    }
 
     private static final class ClientCall {
         private final String id;
@@ -885,6 +1195,9 @@ public final class ElectionSimulation {
         private final String key;
         private final String expected;
         private final String value;
+        private final long sequence;
+        private final String preferredNode;
+        private final boolean countsWorkloadWrite;
         private final long invokeTime;
         private final long timeoutMillis;
         private long nextAttemptAt;
@@ -903,6 +1216,9 @@ public final class ElectionSimulation {
             this.key = scheduled.key();
             this.expected = scheduled.expected();
             this.value = scheduled.value();
+            this.sequence = scheduled.type() == HistoryOperation.Type.GET ? 0 : 1;
+            this.preferredNode = scheduled.preferredNode();
+            this.countsWorkloadWrite = scheduled.countsWorkloadWrite();
             this.invokeTime = invokeTime;
             this.timeoutMillis = scheduled.timeoutMillis();
         }
@@ -913,94 +1229,156 @@ public final class ElectionSimulation {
                                   long lastApplied, long snapshotIndex,
                                   long compactedThroughIndex) {}
 
+    private record LeaderTerm(String nodeId, long term) {}
+    private record CommittedEntry(String nodeId, long term, long commitIndex,
+                                  LogEntry entry) {}
+
     private record SnapshotBoundary(long index, long term, byte[] data) {}
 
-    private record LeaderLog(long snapshotIndex, long snapshotTerm, List<LogEntry> log) {
+    private record LeaderLog(long logStartIndex, List<LogEntry> log) {
         private LeaderLog {
             log = List.copyOf(log);
         }
 
         private long lastIndex() {
-            return snapshotIndex + log.size();
+            return logStartIndex + log.size() - 1;
         }
 
         private LogEntry entryAt(long index) {
-            return log.get((int) (index - snapshotIndex - 1));
+            return log.get((int) (index - logStartIndex));
         }
     }
 
-    private static final class SimulationStateMachine implements SnapshotStateMachine {
+    private final class SimulationStateMachine implements SnapshotStateMachine {
+        private final String nodeId;
         private final List<LogEntry> applied;
-        private final Map<String, String> values = new HashMap<>();
-        private final Map<String, SimulationDedupe> dedupe = new HashMap<>();
+        private KvStateMachine stateMachine;
         private final Map<RequestId, Integer> appliedRequests = new HashMap<>();
+        private final Map<Long, AppliedResult> resultByIndex = new HashMap<>();
+        private final List<DeferredApply> deferredApply = new ArrayList<>();
+        private boolean mutationUsed;
 
-        private SimulationStateMachine(List<LogEntry> applied) {
+        private SimulationStateMachine(String nodeId, List<LogEntry> applied) {
+            this.nodeId = nodeId;
             this.applied = applied;
+            this.stateMachine = new KvStateMachine(
+                mutation != SimulationMutation.DISABLE_DEDUPE);
         }
 
         @Override public void apply(LogEntry entry) {
             applied.add(entry);
-            applyCommand(entry);
-        }
-
-        private void applyCommand(LogEntry entry) {
-            applyCommand(entry, true);
-        }
-
-        private void applyCommand(LogEntry entry, boolean deduplicate) {
+            long index = applied.size();
             if ("NOOP".equals(entry.command())) return;
-            KvCommand command;
-            try {
-                command = KvCommand.decode(entry.command());
-            } catch (IllegalArgumentException notAKeyValueCommand) {
+            KvCommand command = decodeCommand(entry);
+            if (command == null) return;
+            RequestId request = requestId(command);
+            if (shouldSkipApply(command)) {
+                if (request != null) {
+                    resultByIndex.put(index, new AppliedResult(request, "OK"));
+                    countMutationEffect(command, request);
+                }
                 return;
             }
-            if (deduplicate && command.clientId() != null && !command.clientId().isEmpty()) {
-                SimulationDedupe previous = dedupe.get(command.clientId());
-                if (previous != null && previous.sequence >= command.seq()) return;
+            if (mutation == SimulationMutation.READ_BEFORE_APPLY
+                && nodeId.equals(mutationTargetNode) && !mutationUsed
+                && command.op() == KvCommand.Op.PUT) {
+                mutationUsed = true;
+                deferredApply.add(new DeferredApply(entry, index));
+                if (request != null) {
+                    resultByIndex.put(index, new AppliedResult(request, "OK"));
+                }
+                return;
             }
-            if (command.clientId() != null && !command.clientId().isEmpty()) {
-                RequestId request = new RequestId(command.clientId(), command.seq());
-                appliedRequests.merge(request, 1, Integer::sum);
-            }
+            applyActual(entry, command, request, index);
+        }
 
-            String result;
-            switch (command.op()) {
-                case PUT -> {
-                    values.put(command.key(), command.value());
-                    result = "OK";
-                }
-                case DELETE -> {
-                    values.remove(command.key());
-                    result = "OK";
-                }
-                case CAS -> {
-                    String current = values.get(command.key());
-                    boolean success = Objects.equals(current, command.expected());
-                    if (success) values.put(command.key(), command.value());
-                    result = success ? "OK:" + command.value() : "FAIL:" + current;
-                }
-                case GET -> result = values.getOrDefault(command.key(), "");
-                default -> throw new IllegalStateException(
-                    "Unhandled simulator KV operation " + command.op());
+        private boolean shouldSkipApply(KvCommand command) {
+            if (mutation == SimulationMutation.SKIP_COMMITTED_APPLY
+                && nodeId.equals(mutationTargetNode) && !mutationUsed) {
+                mutationUsed = true;
+                return true;
             }
-            if (command.clientId() != null && !command.clientId().isEmpty()) {
-                dedupe.put(command.clientId(), new SimulationDedupe(command.seq(), result));
+            return mutation == SimulationMutation.ACK_DELETE_WITHOUT_APPLY
+                && command.op() == KvCommand.Op.DELETE;
+        }
+
+        private void applyActual(LogEntry entry, KvCommand command, RequestId request,
+                                 long index) {
+            boolean alreadyApplied = request != null
+                && stateMachine.dedupe().containsKey(request.clientId())
+                && stateMachine.dedupe().get(request.clientId()).seq() >= request.sequence();
+            String result = stateMachine.applyAndReturn(entry);
+            if (request != null && result != null) {
+                resultByIndex.put(index, new AppliedResult(request, result));
+            }
+            if (request != null) {
+                if (!alreadyApplied) appliedRequests.merge(request, 1, Integer::sum);
+            }
+        }
+
+        private KvCommand decodeCommand(LogEntry entry) {
+            KvCommand command;
+            try {
+                return KvCommand.decode(entry.command());
+            } catch (IllegalArgumentException notAKeyValueCommand) {
+                return null;
             }
         }
 
         private String get(String key) {
-            return values.get(key);
+            return stateMachine.get(key);
         }
 
         private String dedupeResult(String clientId, long sequence) {
-            SimulationDedupe entry = dedupe.get(clientId);
-            return entry != null && entry.sequence == sequence ? entry.result : null;
+            return stateMachine.dedupeResult(clientId, sequence);
+        }
+
+        private String resultAt(long index, String clientId, long sequence) {
+            AppliedResult appliedResult = resultByIndex.get(index);
+            RequestId request = new RequestId(clientId, sequence);
+            return appliedResult != null && appliedResult.request().equals(request)
+                ? appliedResult.result() : null;
+        }
+
+        private void countMutationEffect(KvCommand command, RequestId request) {
+            if (request != null) appliedRequests.merge(request, 1, Integer::sum);
+        }
+
+        private RequestId requestId(KvCommand command) {
+            if (command.clientId() == null || command.clientId().isEmpty()) return null;
+            return new RequestId(command.clientId(), command.seq());
+        }
+
+        private Map<String, String> values() {
+            return stateMachine.data();
+        }
+
+        private Map<String, KvStateMachine.DedupeEntry> dedupe() {
+            return stateMachine.dedupe();
+        }
+
+        private void flushDeferredApply() {
+            for (DeferredApply deferred : deferredApply) {
+                KvCommand command = decodeCommand(deferred.entry());
+                if (command != null) {
+                    applyActual(deferred.entry(), command, requestId(command), deferred.index());
+                }
+            }
+            deferredApply.clear();
         }
 
         private void applyIgnoringDedupeForMutationTest(LogEntry entry) {
-            applyCommand(entry, false);
+            KvStateMachine withoutDedupe = new KvStateMachine(false);
+            withoutDedupe.restoreSnapshot(stateMachine.snapshotBytes());
+            String result = withoutDedupe.applyAndReturn(entry);
+            stateMachine = withoutDedupe;
+            KvCommand command = decodeCommand(entry);
+            RequestId request = command == null ? null : requestId(command);
+            if (request != null) {
+                appliedRequests.merge(request, 1, Integer::sum);
+                resultByIndex.put((long) applied.size() + 1,
+                    new AppliedResult(request, result));
+            }
         }
 
         private void checkExactlyOnce() {
@@ -1030,9 +1408,9 @@ public final class ElectionSimulation {
 
         @Override public void restoreSnapshot(byte[] snapshot) {
             applied.clear();
-            values.clear();
-            dedupe.clear();
+            stateMachine.restoreSnapshot(new byte[0]);
             appliedRequests.clear();
+            resultByIndex.clear();
             try (DataInputStream input = new DataInputStream(
                 new ByteArrayInputStream(snapshot))) {
                 int count = input.readInt();
@@ -1042,7 +1420,10 @@ public final class ElectionSimulation {
                 for (int i = 0; i < count; i++) {
                     LogEntry entry = new LogEntry(input.readLong(), input.readUTF());
                     applied.add(entry);
-                    applyCommand(entry);
+                    if (!"NOOP".equals(entry.command())) {
+                        KvCommand command = decodeCommand(entry);
+                        if (command != null) applyActual(entry, command, requestId(command), i + 1L);
+                    }
                 }
                 if (input.available() != 0) throw new IOException("Trailing snapshot data");
             } catch (IOException error) {
@@ -1050,8 +1431,9 @@ public final class ElectionSimulation {
             }
         }
 
-        private record SimulationDedupe(long sequence, String result) {}
         private record RequestId(String clientId, long sequence) {}
+        private record AppliedResult(RequestId request, String result) {}
+        private record DeferredApply(LogEntry entry, long index) {}
     }
 
     public long seed() { return seed; }
