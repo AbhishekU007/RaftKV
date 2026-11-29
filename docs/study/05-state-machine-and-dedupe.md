@@ -1,6 +1,6 @@
 # 05 - State Machine and Dedupe
 
-## What it does and why
+## What it does and why it exists
 The KV state machine applies committed commands exactly once and remembers `(clientId, seq, result)` so retries do not repeat PUT, DELETE, or CAS.
 
 ## Raft paper
@@ -22,3 +22,11 @@ Client C sends PUT seq 9 twice. Both Raft entries may be retried, but the state 
 <details><summary>3. What is CAS atomic in this model?</summary>Compare and mutation are one applied command.</details>
 <details><summary>4. Why snapshot dedupe?</summary>Compaction must not lose exactly-once recovery state.</details>
 <details><summary>5. What test catches duplicate apply?</summary>retryWithSameClientAndSequenceIsAppliedOnce.</details>
+
+## Self-check
+
+1. Which state makes a retry idempotent? The replicated client sequence and result table.
+2. Where is dedupe state kept? In the replicated state machine and its snapshot.
+3. What does restore do before applying the retained log? Rebuilds the KV and dedupe maps from snapshot bytes.
+4. What happens when a sequence is repeated or older? It is ignored rather than applied a second time.
+5. Why keep the result with the sequence? A retry can return the original result without replaying its operation.

@@ -1,6 +1,6 @@
 # 02 - Log Replication
 
-## What it does and why
+## What it does and why it exists
 Followers receive AppendEntries, verify the previous index and term, truncate conflicting suffixes, and append new entries. It makes each node's log converge while keeping one leader's log append-only.
 
 ## Raft paper
@@ -22,3 +22,11 @@ In a 3-node cluster, leader index 2 has term 4 and follower index 2 has term 3. 
 <details><summary>3. Why use conflict hints?</summary>To skip repeated single-entry backtracking.</details>
 <details><summary>4. What is nextIndex?</summary>The next log index the leader expects to send to a follower.</details>
 <details><summary>5. What is matchIndex?</summary>The highest known replicated log index for a follower.</details>
+
+## Self-check
+
+1. What must match before a follower accepts AppendEntries? Its previous index and term.
+2. Which log entries are removed after a conflicting entry? The conflicting entry and its entire suffix.
+3. What do conflict hints help the leader skip? Index-by-index backtracking.
+4. When may a follower acknowledge appended entries? After durable storage completes.
+5. What does matchIndex represent? The highest index confirmed replicated on a follower.

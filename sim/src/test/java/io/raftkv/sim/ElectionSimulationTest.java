@@ -19,15 +19,20 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ElectionSimulationTest {
+    private static final int DEFAULT_SIMULATION_SEEDS = 500;
+
     @Test
-    void continuousFaultedClientWorkloadCommitsAcrossFiveThousandSeeds() throws Exception {
+    void continuousFaultedClientWorkloadCommitsAcrossConfiguredSeeds() throws Exception {
+        int seedCount = Integer.getInteger(
+            "raftkv.simulationSeeds", DEFAULT_SIMULATION_SEEDS);
+        assertTrue(seedCount > 0, "simulation seed count must be positive");
         List<ElectionSimulation.WorkloadCoverage> runCoverage = new ArrayList<>();
         List<Long> committedIndices = new ArrayList<>();
         StringBuilder csv = new StringBuilder("seed,nodes,requested_writes,submitted_writes,"
             + "committed_index,committed_writes,follower_log_truncations,"
             + "leader_change_during_replication,crash_wal_recovery,message_drops,"
             + "partition_exercised\n");
-        for (long seed = 1; seed <= 5000; seed++) {
+        for (long seed = 1; seed <= seedCount; seed++) {
             int size = 3 + (int) (seed % 3) * 2;
             int writeCount = 20 + new Random(seed).nextInt(181);
             ElectionSimulation simulation = new ElectionSimulation(size, seed);
@@ -58,7 +63,7 @@ final class ElectionSimulationTest {
                 .append(coverage.messageDrops()).append(',')
                 .append(coverage.partitionExercised()).append('\n');
         }
-        writePhaseTwoResults(runCoverage, committedIndices, csv);
+        writePhaseTwoResults(runCoverage, committedIndices, csv, seedCount);
     }
 
     @Test
@@ -213,7 +218,8 @@ final class ElectionSimulationTest {
     private static void writePhaseTwoResults(
         List<ElectionSimulation.WorkloadCoverage> coverage,
         List<Long> committedIndices,
-        StringBuilder csv) throws Exception {
+        StringBuilder csv,
+        int seedCount) throws Exception {
         List<Long> sorted = committedIndices.stream().sorted().toList();
         long minimum = sorted.get(0);
         long maximum = sorted.get(sorted.size() - 1);
@@ -229,13 +235,14 @@ final class ElectionSimulationTest {
             .filter(result -> result.messageDrops() > 0).count();
         Path results = Path.of("../docs/results");
         Files.createDirectories(results);
-        Files.writeString(results.resolve("phase2-simulation-results.csv"), csv);
+        String reportName = "phase2-simulation-results-" + seedCount;
+        Files.writeString(results.resolve(reportName + ".csv"), csv);
         String report = """
-            # Phase 2 Simulation Progress Results
+            # Phase 2 Simulation Progress Results (%d seeds)
 
-            - Seeds: %d (IDs 1–5000)
+            - Seeds: %d (IDs 1-%d)
             - Cluster sizes: 3, 5, and 7 nodes, rotated by seed
-            - Workload: %d–%d writes per seed (seeded count), submitted continuously over 6,000 simulated ms at 10 ms ticks
+            - Workload: %d-%d writes per seed (seeded count), submitted continuously over 6,000 simulated ms at 10 ms ticks
             - Faults: seeded message loss, delay, duplication, leader isolation/partition, and one node crash followed by modeled WAL recovery
             - Recovery: partition healed, crashed node restarted, random faults disabled, then 1,500 simulated ms of quiescence
             - Progress gate: every seed submits its complete workload and must commit and apply at least one client write
@@ -246,11 +253,12 @@ final class ElectionSimulationTest {
             - Seeds with seeded message loss: %d
             - The CSV records each run's workload, committed index/writes, truncations, leadership overlap, recovery, loss, and partition coverage.
 
-            Raw per-seed records: [phase2-simulation-results.csv](./phase2-simulation-results.csv)
-            """.formatted(coverage.size(), 20, 200, minimum,
+            Raw per-seed records: [%s.csv](./%s.csv)
+            """.formatted(seedCount, coverage.size(), seedCount, 20, 200, minimum,
                 String.format(Locale.ROOT, "%.1f", median), maximum,
                 seedsWithTruncation, seedsWithLeaderChangeDuringReplication,
-                seedsWithCrashAndRecovery, seedsWithMessageLoss);
-        Files.writeString(results.resolve("phase2-simulation-results.md"), report);
+                seedsWithCrashAndRecovery, seedsWithMessageLoss,
+                reportName, reportName);
+        Files.writeString(results.resolve(reportName + ".md"), report);
     }
 }

@@ -1,4 +1,4 @@
-# Phase 2 Simulation Progress Results
+# Phase 2 Simulation Progress Results (5,000 seeds)
 
 - Seeds: 5000 (IDs 1–5000)
 - Cluster sizes: 3, 5, and 7 nodes, rotated by seed
@@ -13,4 +13,4 @@
 - Seeds with seeded message loss: 5000
 - The CSV records each run's workload, committed index/writes, truncations, leadership overlap, recovery, loss, and partition coverage.
 
-Raw per-seed records: [phase2-simulation-results.csv](./phase2-simulation-results.csv)
+Raw per-seed records: [phase2-simulation-results-5000.csv](./phase2-simulation-results-5000.csv)

@@ -1,6 +1,6 @@
 # 04 - Persistence and WAL
 
-## What it does and why
+## What it does and why it exists
 The WAL durably restores term, vote, and log after a crash. Each record has a length and CRC32, and writes are fsynced before their dependent RPC reply.
 
 ## Raft paper
@@ -22,3 +22,11 @@ A node persists term 7 and vote N2, then writes a log containing PUT and NOOP. I
 <details><summary>3. Why length-prefix records?</summary>It makes tail boundaries detectable.</details>
 <details><summary>4. What happens to a torn tail?</summary>It is truncated.</details>
 <details><summary>5. What test restores the state exactly?</summary>WalStorageTest.termVoteAndLogSurviveRestart.</details>
+
+## Self-check
+
+1. Which Raft state is persisted? Term, vote, snapshot metadata/data, and retained log entries.
+2. When is a granted vote reply sent? After the term and vote are durable.
+3. How are records checked during recovery? Length framing and CRC.
+4. What happens to an incomplete tail? Recovery truncates it to the last complete valid record.
+5. What must be durable before the covered log prefix is removed? The replacement snapshot.
