@@ -155,6 +155,7 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
                 output.writeLong(value.prevLogTerm());
                 output.writeLong(value.leaderCommit());
                 output.writeLong(value.readContextId());
+                output.writeLong(value.requestId());
                 output.writeInt(value.entries().size());
                 for (LogEntry entry : value.entries()) {
                     output.writeLong(entry.term());
@@ -168,19 +169,24 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
                 output.writeLong(value.conflictTerm());
                 output.writeLong(value.conflictIndex());
                 output.writeLong(value.readContextId());
+                output.writeLong(value.requestId());
             } else if (message instanceof MessageTypes.InstallSnapshot value) {
                 output.writeByte(7);
                 output.writeLong(value.term());
                 writeString(output, value.leaderId());
                 output.writeLong(value.snapshotIndex());
                 output.writeLong(value.snapshotTerm());
+                output.writeLong(value.offset());
                 writeBytes(output, value.data());
                 output.writeBoolean(value.done());
+                output.writeLong(value.requestId());
             } else if (message instanceof MessageTypes.InstallSnapshotReply value) {
                 output.writeByte(8);
                 output.writeLong(value.term());
                 writeString(output, value.followerId());
                 output.writeBoolean(value.success());
+                output.writeLong(value.nextOffset());
+                output.writeLong(value.requestId());
             } else {
                 throw new IllegalArgumentException("Unsupported Raft message: " + message.getClass());
             }
@@ -203,11 +209,13 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
                     input.readBoolean());
                 case 5 -> decodeAppendEntries(input);
                 case 6 -> new MessageTypes.AppendEntriesReply(input.readLong(), readString(input),
-                    input.readBoolean(), input.readLong(), input.readLong(), input.readLong());
+                    input.readBoolean(), input.readLong(), input.readLong(), input.readLong(),
+                    input.readLong());
                 case 7 -> new MessageTypes.InstallSnapshot(input.readLong(), readString(input),
-                    input.readLong(), input.readLong(), readBytes(input), input.readBoolean());
+                    input.readLong(), input.readLong(), input.readLong(), readBytes(input),
+                    input.readBoolean(), input.readLong());
                 case 8 -> new MessageTypes.InstallSnapshotReply(input.readLong(), readString(input),
-                    input.readBoolean());
+                    input.readBoolean(), input.readLong(), input.readLong());
                 default -> throw new IOException("Unknown Raft message type " + type);
             };
             if (input.available() != 0) throw new IOException("Trailing Raft RPC payload bytes");
@@ -223,6 +231,7 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
         long prevTerm = input.readLong();
         long commit = input.readLong();
         long readContext = input.readLong();
+        long requestId = input.readLong();
         int count = input.readInt();
         if (count < 0 || count > 10_000) throw new IOException("Invalid entry count " + count);
         List<LogEntry> entries = new ArrayList<>(count);
@@ -230,7 +239,7 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
             entries.add(new LogEntry(input.readLong(), readString(input)));
         }
         return new MessageTypes.AppendEntries(
-            term, leader, prevIndex, prevTerm, entries, commit, readContext);
+            term, leader, prevIndex, prevTerm, entries, commit, readContext, requestId);
     }
 
     private static void writeString(DataOutputStream output, String value) throws IOException {

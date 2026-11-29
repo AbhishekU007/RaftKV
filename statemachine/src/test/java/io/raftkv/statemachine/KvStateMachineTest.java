@@ -43,7 +43,7 @@ final class KvStateMachineTest {
         original.apply(new LogEntry(1, KvCommand.put("client-b", 12, "k", "v").encode()));
 
         KvStateMachine restored = new KvStateMachine();
-        restored.restore(original.snapshot());
+        restored.restoreSnapshot(original.snapshotBytes());
 
         assertEquals("v", restored.get("k"));
         assertEquals(12, restored.dedupe().get("client-b").seq());

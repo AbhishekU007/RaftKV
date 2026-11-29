@@ -1,14 +1,16 @@
 package io.raftkv.statemachine;
 
 import io.raftkv.core.LogEntry;
-import io.raftkv.core.StateMachine;
+import io.raftkv.core.SnapshotStateMachine;
 
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Base64;
 
 /** Replicated KV state machine with a dedupe table included in snapshot state. */
-public final class KvStateMachine implements StateMachine {
+public final class KvStateMachine implements SnapshotStateMachine {
     public record DedupeEntry(long seq, String result) {}
     public record CasResult(boolean success, String value) {}
 
@@ -62,11 +64,11 @@ public final class KvStateMachine implements StateMachine {
         for (String line : snapshot.split("\n")) {
             if (line.startsWith("D|")) {
                 String[] fields = line.split("\\|", 4);
-                dedupe.put(fields[1], new DedupeEntry(
-                    Long.parseLong(fields[2]), fields[3]));
+                dedupe.put(decode(fields[1]), new DedupeEntry(
+                    Long.parseLong(fields[2]), decode(fields[3])));
             } else if (line.startsWith("K|")) {
                 String[] fields = line.split("\\|", 3);
-                data.put(fields[1], fields[2]);
+                data.put(decode(fields[1]), decode(fields[2]));
             }
         }
     }
@@ -74,14 +76,33 @@ public final class KvStateMachine implements StateMachine {
     public String snapshot() {
         StringBuilder output = new StringBuilder();
         for (var entry : data.entrySet()) {
-            output.append("K|").append(entry.getKey()).append('|')
-                .append(entry.getValue()).append('\n');
+            output.append("K|").append(encode(entry.getKey())).append('|')
+                .append(encode(entry.getValue())).append('\n');
         }
         for (var entry : dedupe.entrySet()) {
-            output.append("D|").append(entry.getKey()).append('|')
+            output.append("D|").append(encode(entry.getKey())).append('|')
                 .append(entry.getValue().seq()).append('|')
-                .append(entry.getValue().result()).append('\n');
+                .append(encode(entry.getValue().result())).append('\n');
         }
         return output.toString();
+    }
+
+    @Override
+    public byte[] snapshotBytes() {
+        return snapshot().getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Override
+    public void restoreSnapshot(byte[] snapshot) {
+        restore(new String(snapshot, StandardCharsets.UTF_8));
+    }
+
+    private static String encode(String value) {
+        return Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String decode(String value) {
+        return new String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8);
     }
 }

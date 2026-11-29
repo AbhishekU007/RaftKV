@@ -1,6 +1,7 @@
 package io.raftkv.storage;
 
 import io.raftkv.core.LogEntry;
+import io.raftkv.core.Snapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -99,6 +100,83 @@ final class WalStorageTest {
         }
         try (WalStorage recovered = new WalStorage(directory)) {
             assertEquals(0, recovered.term());
+        }
+    }
+
+    @Test
+    void appendOnlyWalCompactsAndRecoversSnapshotWithDedupeBytesAndSuffix() throws Exception {
+        Path wal = directory.resolve("raft.wal");
+        long previousSize;
+        try (WalStorage storage = new WalStorage(directory)) {
+            previousSize = Files.size(wal);
+            storage.appendLog(List.of(new LogEntry(1, "PUT|a|1")));
+            long firstAppendSize = Files.size(wal);
+            storage.appendLog(List.of(new LogEntry(2, "PUT|b|2")));
+            assertTrue(firstAppendSize > previousSize);
+            assertTrue(Files.size(wal) > firstAppendSize,
+                "each append must add an incremental record");
+            storage.appendLog(List.of(new LogEntry(2, "PUT|c|3")));
+            storage.compact(new Snapshot(2, 2, "dedupe:client-1:seq-4".getBytes()));
+            storage.appendLog(List.of(new LogEntry(3, "PUT|d|4")));
+        }
+
+        try (WalStorage recovered = new WalStorage(directory)) {
+            assertEquals(2, recovered.snapshot().lastIncludedIndex());
+            assertEquals("dedupe:client-1:seq-4",
+                new String(recovered.snapshot().data()));
+            assertEquals(List.of(
+                new LogEntry(2, "PUT|c|3"),
+                new LogEntry(3, "PUT|d|4")), recovered.log());
+            assertEquals(4, recovered.lastLogIndex());
+            assertEquals(3, recovered.termAt(4));
+        }
+    }
+
+    @Test
+    void crashAtEverySnapshotDurabilityStepRecoversAnIntactBoundary() throws Exception {
+        List<LogEntry> initial = List.of(
+            new LogEntry(1, "PUT|a|1"),
+            new LogEntry(2, "PUT|b|2"),
+            new LogEntry(2, "PUT|c|3"));
+        byte[] dedupeSnapshot = "key=value\ndedupe=client:7:OK".getBytes();
+
+        for (WalStorage.SnapshotStep crashStep : WalStorage.SnapshotStep.values()) {
+            Path crashDirectory = directory.resolve(crashStep.name());
+            try (WalStorage storage = new WalStorage(crashDirectory, observed -> {
+                if (observed == crashStep) {
+                    throw new SimulatedCrash("crash at " + observed);
+                }
+            })) {
+                storage.persistTermAndVote(2, "N1");
+                storage.appendLog(initial);
+                org.junit.jupiter.api.Assertions.assertThrows(SimulatedCrash.class,
+                    () -> storage.compact(new Snapshot(2, 2, dedupeSnapshot)));
+            }
+
+            try (WalStorage recovered = new WalStorage(crashDirectory)) {
+                boolean snapshotRenamed = crashStep.ordinal()
+                    >= WalStorage.SnapshotStep.SNAPSHOT_RENAMED.ordinal();
+                if (snapshotRenamed) {
+                    assertEquals(2, recovered.snapshot().lastIncludedIndex(), crashStep.name());
+                    assertEquals(new String(dedupeSnapshot),
+                        new String(recovered.snapshot().data()), crashStep.name());
+                    assertEquals(List.of(initial.get(2)), recovered.log(), crashStep.name());
+                    assertEquals(3, recovered.lastLogIndex(), crashStep.name());
+                    assertEquals(2, recovered.termAt(2), crashStep.name());
+                } else {
+                    assertEquals(0, recovered.snapshot().lastIncludedIndex(), crashStep.name());
+                    assertEquals(initial, recovered.log(), crashStep.name());
+                    assertEquals(3, recovered.lastLogIndex(), crashStep.name());
+                }
+                assertEquals(2, recovered.term());
+                assertEquals("N1", recovered.votedFor());
+            }
+        }
+    }
+
+    private static final class SimulatedCrash extends RuntimeException {
+        private SimulatedCrash(String message) {
+            super(message);
         }
     }
 
