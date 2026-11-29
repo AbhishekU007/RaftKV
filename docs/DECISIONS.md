@@ -15,8 +15,8 @@
 ## ADR-0003: WAL Record Format
 
 - **Context:** Crash recovery needs exact term, vote, and log recovery with torn-tail detection.
-- **Choice:** Use length-prefixed records, CRC32 payload checksums, and fsync after every append. A record stores either metadata or the complete logical log.
-- **Consequences:** Writes are simple and recoverable, but replacing the complete log is not optimized for high-throughput workloads.
+- **Choice:** Use length-prefixed records, CRC32 payload checksums, and fsync after every append. The reader retains support for the legacy complete-log record; the current writer uses incremental records.
+- **Consequences:** Torn tails are detected and truncated during recovery. See ADR-0010 for the active append-only WAL and compaction format.
 
 ## ADR-0004: Dedupe in Replicated State
 
@@ -28,7 +28,7 @@
 
 - **Context:** Phase 2 needs crash recovery and torn-tail safety without introducing a competing storage dependency.
 - **Choice:** `replaceLog(List<LogEntry>)` appends one complete logical log snapshot as a record rather than appending only incremental entries.
-- **Consequences:** Recovery is simple and tests exact log replacement, but disk writes become O(log size), and this is a known Phase 2 limitation to replace with incremental bounded WAL batches before performance work.
+- **Consequences:** This was a Phase 2 implementation with O(log size) writes. **Superseded by ADR-0010 in Phase 4**; its record type remains readable for existing data, but new writes are append-only.
 
 ## ADR-0006: Per-Node Event-Loop Ownership
 
@@ -54,14 +54,19 @@
 - **Choice:** Grant a pre-vote only when its proposed term is greater than the receiver's current term, the receiver is not leader, recent leader contact has expired, and the candidate log is up to date.
 - **Consequences:** A pre-vote still does not persistently change term or vote, but term divergence no longer blocks liveness after faults heal.
 
+## ADR-0010: Append-Only WAL and Snapshot Compaction
+
+- **Context:** Whole-log WAL replacement makes each update proportional to the complete retained log and cannot support bounded growth.
+- **Choice:** Append/fsync metadata, incremental entry appends, suffix truncations, and compaction markers as independent length-prefixed CRC32 records. Persist a versioned, checksummed snapshot through temp-file fsync, atomic rename, and directory sync before recording the compaction boundary or removing the covered log prefix. Rewrite a compacted WAL checkpoint only after the snapshot and marker are durable.
+- **Consequences:** Recovery can replay old whole-log records and the new incremental format. A crash before snapshot rename keeps the old log; a crash after snapshot rename reconciles the durable image before truncation. WAL I/O failures stop the Raft node before dependent replies. Directory fsync is attempted; Java 17's Windows filesystem provider may not expose directory handles.
+
+## ADR-0011: Per-Key Linearizability Search
+
+- **Context:** Simulator and chaos runs need a history oracle for the KV register without treating timeouts as failed operations or making histories intractable.
+- **Choice:** Record invoke/return times, operation arguments, results, client identity and sequence. Search each key independently with a memoized `(completed-operation set, register value)` state. A call with no observed return is an optional pending operation: it may be omitted or linearized after invocation, but no response is fabricated.
+- **Consequences:** Completed responses are checked against PUT/GET/DELETE/CAS semantics and real-time precedence. Each configured faulted seed is checked once; the hand-written corpus checks both accepted and rejected examples. See the run totals in `docs/results/phase5-linearizability-results-500.md` and the mutation matrix in `docs/results/mutation-table.md`.
+
 ## Mutation Test Results
 
-| # | Deliberate mutation | Regression test | Mutated run | Fixed run |
-|---|---|---|---|---|
-| M1 | Do not advance the leader's own `matchIndex` when it appends a client entry | `leaderCountsItsOwnNewEntriesAndIgnoresStaleFollowerProgress` | **CAUGHT**: commit index stayed at 1 instead of reaching 2 with the leader and one follower; 1 test failed, exit code 1 | **PASS**: focused core and in-process recovery tests passed after restoring the update |
-| M2 | Put successful AppendEntries matched index in `conflictTerm` and zero in `conflictIndex` | `successfulAppendEntriesReplyReportsMatchedIndexForLeaderProgress` | **CAUGHT**: 1 test failed, Gradle exit code 1 | **PASS**: 1 test passed, Gradle exit code 0 |
-| M3 | Skip follower conflict-suffix truncation | `faultedWorkloadExercisesConflictRepairDuringLeaderChange` | **CAUGHT**: simulator raised `InvariantViolation`; 1 test failed, Gradle exit code 1 | **PASS**: focused simulator test passed after restoring truncation |
-| M4 | Remove the current-term restriction from `advanceCommitIndex` | `figureEightOldTermEntryOnMajorityIsNotCommitted` (with the simulator gate `simulatorRejectsPriorTermCommitAdvance`) | **CAUGHT**: Figure 8 assertion failed when the old-term entry committed; 1 test failed, Gradle exit code 1 | **PASS**: focused core and simulator commit-rule checks passed after restoring the restriction |
-| M5 | Send a granted RequestVote reply before persisting `votedFor` | `simulatedRequestVoteHandlerPersistsBeforeReply` | **CAUGHT**: simulator persistence audit raised `InvariantViolation`; 1 test failed, Gradle exit code 1 | **PASS**: focused simulator persistence test passed after restoring persist-before-reply |
-
-Mutation evidence: [phase3-self-match-mutation.txt](./results/phase3-self-match-mutation.txt) (M1) and [phase3-match-index-mutation.txt](./results/phase3-match-index-mutation.txt) (M2). M3–M5 were run by temporarily mutating the named production logic and restoring it after the expected test failure. These five entries do not claim the full eight-mutation target is complete.
+The consolidated mutation matrix, including Phase 5 checker classifications and observed
+mutated/fixed runs, is maintained in [docs/results/mutation-table.md](./results/mutation-table.md).

@@ -106,8 +106,10 @@ public final class SimulatedTransport implements Transport {
                     + " preceded durable term/vote for " + to);
             }
         } else if (message instanceof io.raftkv.core.MessageTypes.AppendEntriesReply reply) {
+            long durableLastIndex = Math.max(durable.snapshot().lastIncludedIndex(),
+                durable.logStartIndex() + durable.log().size() - 1);
             if (durable.term() < reply.term()
-                || (reply.success() && durable.log().size() < reply.conflictIndex())) {
+                || (reply.success() && durableLastIndex < reply.conflictIndex())) {
                 persistenceViolations.add("AppendEntriesReply from " + from
                     + " preceded durable term/log state");
             }

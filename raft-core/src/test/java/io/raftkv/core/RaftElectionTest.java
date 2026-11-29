@@ -175,6 +175,23 @@ final class RaftElectionTest {
     }
 
     @Test
+    void higherLastLogTermWinsEvenWhenCandidateLogIsShorter() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        storage.replaceLog(List.of(
+            new LogEntry(3, "first"),
+            new LogEntry(4, "last")));
+        RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+            bound -> 0);
+
+        node.onMessage("N2", new RequestVote(5, "N2", 1, 5));
+
+        assertTrue(((RequestVoteReply) transport.replies.get(0)).voteGranted(),
+            "last-log term takes precedence over log length");
+    }
+
+    @Test
     void walFailureStopsNodeAndDoesNotSendRequestVoteReply() {
         TestClock clock = new TestClock();
         ThrowingStorage storage = new ThrowingStorage();
@@ -236,15 +253,17 @@ final class RaftElectionTest {
 
         node.startElection();
         node.onMessage("N2", new RequestVoteReply(1, "N2", true));
-        node.onMessage("N2", new AppendEntriesReply(1, "N2", true, 0, 1));
+        MessageTypes.AppendEntries noOp = lastAppend(transport, "N2");
+        acknowledge(node, "N2", noOp, 1);
         assertEquals(1, node.commitIndex(), "the leader no-op should commit with one follower");
 
         assertTrue(node.propose("first"));
-        node.onMessage("N2", new AppendEntriesReply(1, "N2", true, 0, 2));
+        MessageTypes.AppendEntries firstWrite = lastAppend(transport, "N2");
+        acknowledge(node, "N2", firstWrite, 2);
         assertEquals(2, node.commitIndex(),
             "leader plus one follower is a majority in a three-node cluster");
 
-        node.onMessage("N2", new AppendEntriesReply(1, "N2", true, 0, 1));
+        acknowledge(node, "N2", noOp, 1);
         assertTrue(node.propose("second"));
         assertTrue(transport.replies.stream()
             .filter(MessageTypes.AppendEntries.class::isInstance)
@@ -254,7 +273,7 @@ final class RaftElectionTest {
     }
 
     @Test
-    void figureEightOldTermEntryOnMajorityIsNotCommitted() {
+    void figureEightOldTermEntryCommitsOnlyWithCurrentTermEntry() {
         TestClock clock = new TestClock();
         RecordingStorage storage = new RecordingStorage();
         RecordingTransport transport = new RecordingTransport();
@@ -268,15 +287,16 @@ final class RaftElectionTest {
         node.onMessage("N3", new RequestVoteReply(2, "N3", true));
         assertEquals(RaftNode.Role.LEADER, node.role());
 
-        node.onMessage("N2", new AppendEntriesReply(2, "N2", true, 0, 1));
-        node.onMessage("N3", new AppendEntriesReply(2, "N3", true, 0, 1));
-
         assertEquals(0, node.commitIndex(),
-            "old-term entry must not be committed by majority alone");
+            "an old-term entry is not committable before a current-term entry reaches quorum");
 
+        MessageTypes.AppendEntries noOp = lastAppend(transport, "N2");
+        acknowledge(node, "N2", noOp, 2);
+        assertEquals(2, node.commitIndex(),
+            "the current-term no-op commits the preceding old-term entry indirectly");
         assertTrue(node.propose("current-term-entry"));
-        node.onMessage("N2", new AppendEntriesReply(2, "N2", true, 0, 3));
-        node.onMessage("N3", new AppendEntriesReply(2, "N3", true, 0, 3));
+        MessageTypes.AppendEntries currentEntry = lastAppend(transport, "N2");
+        acknowledge(node, "N2", currentEntry, 3);
 
         assertEquals(3, node.commitIndex(),
             "committing a current-term entry may indirectly commit prior entries");
@@ -300,7 +320,8 @@ final class RaftElectionTest {
             .noneMatch(request -> request.readContextId() == readId),
             "ReadIndex heartbeats must wait for the leader no-op to commit");
 
-        node.onMessage("N2", new AppendEntriesReply(1, "N2", true, 0, 1));
+        MessageTypes.AppendEntries initialNoOp = lastAppend(transport, "N2");
+        acknowledge(node, "N2", initialNoOp, 1);
         MessageTypes.AppendEntries readHeartbeat = transport.replies.stream()
             .filter(MessageTypes.AppendEntries.class::isInstance)
             .map(MessageTypes.AppendEntries.class::cast)
@@ -309,9 +330,8 @@ final class RaftElectionTest {
                 new AssertionError("a read round must start after the no-op commits"));
         assertTrue(node.pollReadIndex(readId).isEmpty(),
             "self acknowledgement is not a quorum");
-        node.onMessage("N2", new AppendEntriesReply(
-            1, "N2", true, 0,
-            readHeartbeat.prevLogIndex() + readHeartbeat.entries().size(), readId));
+        acknowledge(node, "N2", readHeartbeat,
+            readHeartbeat.prevLogIndex() + readHeartbeat.entries().size());
         assertEquals(1, node.pollReadIndex(readId).orElseThrow());
     }
 
@@ -338,8 +358,30 @@ final class RaftElectionTest {
 
     private static final class RecordingTransport implements Transport {
         final List<Object> replies = new ArrayList<>();
-        @Override public void send(String from, String to, Object message) { replies.add(message); }
+        final List<Sent> sent = new ArrayList<>();
+        @Override public void send(String from, String to, Object message) {
+            replies.add(message);
+            sent.add(new Sent(to, message));
+        }
     }
+
+    private static MessageTypes.AppendEntries lastAppend(
+        RecordingTransport transport, String peer) {
+        return transport.sent.stream()
+            .filter(sent -> sent.to.equals(peer)
+                && sent.message instanceof MessageTypes.AppendEntries)
+            .map(sent -> (MessageTypes.AppendEntries) sent.message)
+            .reduce((first, second) -> second)
+            .orElseThrow();
+    }
+
+    private static void acknowledge(RaftNode node, String peer,
+                                    MessageTypes.AppendEntries request, long matchedIndex) {
+        node.onMessage(peer, new AppendEntriesReply(request.term(), peer, true,
+            0, matchedIndex, request.readContextId(), request.requestId()));
+    }
+
+    private record Sent(String to, Object message) {}
 
     private static final class ThrowingStorage implements Storage {
         @Override public long term() { return 0; }

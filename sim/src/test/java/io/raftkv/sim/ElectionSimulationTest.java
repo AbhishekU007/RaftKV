@@ -1,8 +1,13 @@
 package io.raftkv.sim;
 
-import io.raftkv.core.RaftNode;
+import io.raftkv.checker.HistoryOperation;
+import io.raftkv.checker.LinearizabilityChecker;
+import io.raftkv.core.LogEntry;
+import io.raftkv.core.MessageTypes.AppendEntriesReply;
 import io.raftkv.core.MessageTypes.RequestVote;
 import io.raftkv.core.MessageTypes.RequestVoteReply;
+import io.raftkv.core.RaftNode;
+import io.raftkv.statemachine.KvCommand;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -11,10 +16,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
-import io.raftkv.core.LogEntry;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -28,10 +33,17 @@ final class ElectionSimulationTest {
         assertTrue(seedCount > 0, "simulation seed count must be positive");
         List<ElectionSimulation.WorkloadCoverage> runCoverage = new ArrayList<>();
         List<Long> committedIndices = new ArrayList<>();
+        StringBuilder historyCsv = new StringBuilder(
+            "seed,node_count,operations,unknown_outcomes,history_checked,violations\n");
+        StringBuilder operationHistoryCsv = new StringBuilder(
+            "seed,operation_id,client_id,sequence,type,key,expected,value,invoke_time,"
+                + "return_time,timeout_observed_at,outcome,result_value,"
+                + "result_value_is_null,cas_success\n");
         StringBuilder csv = new StringBuilder("seed,nodes,requested_writes,submitted_writes,"
             + "committed_index,committed_writes,follower_log_truncations,"
             + "leader_change_during_replication,crash_wal_recovery,message_drops,"
-            + "partition_exercised\n");
+            + "partition_exercised,snapshots_taken,snapshots_installed,"
+            + "crash_during_snapshot_creation\n");
         for (long seed = 1; seed <= seedCount; seed++) {
             int size = 3 + (int) (seed % 3) * 2;
             int writeCount = 20 + new Random(seed).nextInt(181);
@@ -50,8 +62,24 @@ final class ElectionSimulationTest {
                 "seed=" + seed + " did not exercise its scheduled partition");
             assertTrue(coverage.crashAndWalRecovery(),
                 "seed=" + seed + " did not recover its crashed node from modeled WAL");
+            assertTrue(coverage.historyChecked(),
+                "seed=" + seed + " did not run the linearizability checker");
+            assertEquals(0, coverage.historyViolations(),
+                "seed=" + seed + " had a linearizability violation");
+            assertTrue(coverage.unknownOutcomes() > 0,
+                "seed=" + seed + " did not record an outcome-unknown timeout");
+            assertEquals(coverage.historyOperations(), simulation.clientHistory().size());
+            assertEquals(4, simulation.clientHistory().stream()
+                .map(HistoryOperation::type).distinct().count(),
+                "seed=" + seed + " must exercise all four KV operation types");
             runCoverage.add(coverage);
             committedIndices.add(coverage.committedIndex());
+            historyCsv.append(seed).append(',').append(size).append(',')
+                .append(coverage.historyOperations()).append(',')
+                .append(coverage.unknownOutcomes()).append(',')
+                .append(coverage.historyChecked()).append(',')
+                .append(coverage.historyViolations()).append('\n');
+            appendOperationHistory(operationHistoryCsv, seed, simulation.clientHistory());
             csv.append(seed).append(',').append(size).append(',')
                 .append(coverage.requestedWrites()).append(',')
                 .append(coverage.submittedWrites()).append(',')
@@ -61,9 +89,20 @@ final class ElectionSimulationTest {
                 .append(coverage.leaderChangeDuringReplication()).append(',')
                 .append(coverage.crashAndWalRecovery()).append(',')
                 .append(coverage.messageDrops()).append(',')
-                .append(coverage.partitionExercised()).append('\n');
+                .append(coverage.partitionExercised()).append(',')
+                .append(coverage.snapshotsTaken()).append(',')
+                .append(coverage.snapshotsInstalled()).append(',')
+                .append(coverage.crashDuringSnapshotCreation()).append('\n');
         }
-        writePhaseTwoResults(runCoverage, committedIndices, csv, seedCount);
+        writePhaseFourResults(runCoverage, committedIndices, csv, seedCount);
+        writePhaseFiveResults(runCoverage, historyCsv, operationHistoryCsv, seedCount);
+        assertTrue(runCoverage.stream().anyMatch(result -> result.snapshotsTaken() > 0),
+            "seed set must take at least one snapshot");
+        assertTrue(runCoverage.stream().anyMatch(result -> result.snapshotsInstalled() > 0),
+            "seed set must install a snapshot on a lagging follower");
+        assertTrue(runCoverage.stream().anyMatch(
+            ElectionSimulation.WorkloadCoverage::crashDuringSnapshotCreation),
+            "seed set must recover from a crash during snapshot creation");
     }
 
     @Test
@@ -153,6 +192,48 @@ final class ElectionSimulationTest {
     }
 
     @Test
+    void simulatorDetectsLogTruncationBeforeSnapshotDurabilityMutation() {
+        ElectionSimulation simulation = new ElectionSimulation(3, 812);
+        simulation.truncateBeforeSnapshotForMutationTest("N0", 1);
+        assertThrows(InvariantViolation.class, simulation::checkAllInvariants);
+    }
+
+    @Test
+    void linearizabilityCheckerRejectsStaleReadFromDeposedLeaderMutation() {
+        List<HistoryOperation> history = List.of(
+            HistoryOperation.completed("write", "client-write", 1,
+                HistoryOperation.Type.PUT, "key", null, "new", 1, 2,
+                HistoryOperation.Result.writeOk()),
+            HistoryOperation.completed("deposed-leader-read", "client-read", 0,
+                HistoryOperation.Type.GET, "key", null, null, 3, 4,
+                HistoryOperation.Result.read("old")));
+
+        assertFalse(new LinearizabilityChecker().check(history).linearizable());
+    }
+
+    @Test
+    void invariantCheckerDetectsDuplicateApplyOfRetriedWriteMutation() {
+        ElectionSimulation simulation = new ElectionSimulation(3, 813);
+        LogEntry retried = new LogEntry(1,
+            KvCommand.put("retry-client", 1, "key", "value").encode());
+        simulation.duplicateApplyIgnoringDedupeForMutationTest("N0", retried);
+        simulation.duplicateApplyIgnoringDedupeForMutationTest("N0", retried);
+
+        assertThrows(InvariantViolation.class, simulation::checkAllInvariants);
+    }
+
+    @Test
+    void invariantCheckerDetectsAppendReplyForUnsyncedWalEntryMutation() {
+        ElectionSimulation simulation = new ElectionSimulation(3, 814);
+        simulation.appendUnsyncedLogForMutationTest("N0",
+            new LogEntry(0, KvCommand.put("unsynced", 1, "key", "value").encode()));
+        simulation.transport().send("N0", "N1",
+            new AppendEntriesReply(0, "N0", true, 0, 1, 0, 1));
+
+        assertThrows(InvariantViolation.class, simulation::checkAllInvariants);
+    }
+
+    @Test
     void simulatedRequestVoteHandlerPersistsBeforeReply() {
         ElectionSimulation simulation = new ElectionSimulation(3, 992);
         simulation.nodes().get("N1").onMessage("N0",
@@ -177,7 +258,14 @@ final class ElectionSimulationTest {
     void continuousWorkloadRecoversElectionForSeed1290() {
         int writes = 20 + new Random(1290).nextInt(181);
         ElectionSimulation simulation = new ElectionSimulation(3, 1290);
-        assertEquals(writes, simulation.runFaultedWorkload(writes).submittedWrites());
+        ElectionSimulation.WorkloadCoverage coverage = simulation.runFaultedWorkload(writes);
+        assertEquals(writes, coverage.submittedWrites());
+        assertTrue(coverage.snapshotsTaken() > 0,
+            "workload must create and compact a state-machine snapshot");
+        assertTrue(coverage.snapshotsInstalled() > 0,
+            "a lagging follower must receive InstallSnapshot");
+        assertTrue(coverage.crashDuringSnapshotCreation(),
+            "snapshot creation crash must recover from the durable image");
     }
 
     @Test
@@ -215,7 +303,7 @@ final class ElectionSimulationTest {
         return Long.parseLong(event.substring(0, event.indexOf(':')));
     }
 
-    private static void writePhaseTwoResults(
+    private static void writePhaseFourResults(
         List<ElectionSimulation.WorkloadCoverage> coverage,
         List<Long> committedIndices,
         StringBuilder csv,
@@ -223,42 +311,107 @@ final class ElectionSimulationTest {
         List<Long> sorted = committedIndices.stream().sorted().toList();
         long minimum = sorted.get(0);
         long maximum = sorted.get(sorted.size() - 1);
-        double median = (sorted.get(sorted.size() / 2 - 1)
-            + sorted.get(sorted.size() / 2)) / 2.0;
-        long seedsWithTruncation = coverage.stream()
-            .filter(result -> result.followerLogTruncations() > 0).count();
-        long seedsWithLeaderChangeDuringReplication = coverage.stream()
-            .filter(ElectionSimulation.WorkloadCoverage::leaderChangeDuringReplication).count();
-        long seedsWithCrashAndRecovery = coverage.stream()
-            .filter(ElectionSimulation.WorkloadCoverage::crashAndWalRecovery).count();
-        long seedsWithMessageLoss = coverage.stream()
-            .filter(result -> result.messageDrops() > 0).count();
+        double median = median(sorted);
+        long seedsWithSnapshots = coverage.stream()
+            .filter(result -> result.snapshotsTaken() > 0).count();
+        long seedsWithInstall = coverage.stream()
+            .filter(result -> result.snapshotsInstalled() > 0).count();
+        long seedsWithSnapshotCrash = coverage.stream()
+            .filter(ElectionSimulation.WorkloadCoverage::crashDuringSnapshotCreation).count();
         Path results = Path.of("../docs/results");
         Files.createDirectories(results);
-        String reportName = "phase2-simulation-results-" + seedCount;
+        String reportName = "phase4-simulation-results-" + seedCount;
         Files.writeString(results.resolve(reportName + ".csv"), csv);
         String report = """
-            # Phase 2 Simulation Progress Results (%d seeds)
+            # Phase 4 Snapshot Simulation Results (%d seeds)
 
-            - Seeds: %d (IDs 1-%d)
-            - Cluster sizes: 3, 5, and 7 nodes, rotated by seed
-            - Workload: %d-%d writes per seed (seeded count), submitted continuously over 6,000 simulated ms at 10 ms ticks
-            - Faults: seeded message loss, delay, duplication, leader isolation/partition, and one node crash followed by modeled WAL recovery
-            - Recovery: partition healed, crashed node restarted, random faults disabled, then 1,500 simulated ms of quiescence
-            - Progress gate: every seed submits its complete workload and must commit and apply at least one client write
+            - Workload: continuous seeded client writes with partitions, crashes, recovery, loss, and duplication
             - Committed index per seed: min=%d, median=%s, max=%d
-            - Seeds with follower log truncation: %d
-            - Seeds with a leader change during outstanding replication: %d
-            - Seeds with crash and modeled WAL recovery: %d
-            - Seeds with seeded message loss: %d
-            - The CSV records each run's workload, committed index/writes, truncations, leadership overlap, recovery, loss, and partition coverage.
+            - Seeds with a local snapshot taken: %d
+            - Seeds installing a snapshot on a lagging follower: %d
+            - Seeds recovering after a crash during snapshot creation: %d
+            - Per-seed counts and outcomes: [%s.csv](./%s.csv)
 
-            Raw per-seed records: [%s.csv](./%s.csv)
-            """.formatted(seedCount, coverage.size(), seedCount, 20, 200, minimum,
-                String.format(Locale.ROOT, "%.1f", median), maximum,
-                seedsWithTruncation, seedsWithLeaderChangeDuringReplication,
-                seedsWithCrashAndRecovery, seedsWithMessageLoss,
+            The simulator checks all five Raft invariants and snapshot durability after each tick and delivered message.
+            Snapshot payloads in the simulator include applied log history, and production KV snapshots include the dedupe table.
+            """.formatted(seedCount, minimum, String.format(Locale.ROOT, "%.1f", median),
+                maximum, seedsWithSnapshots, seedsWithInstall, seedsWithSnapshotCrash,
                 reportName, reportName);
         Files.writeString(results.resolve(reportName + ".md"), report);
+    }
+
+    private static void writePhaseFiveResults(
+        List<ElectionSimulation.WorkloadCoverage> coverage,
+        StringBuilder csv,
+        StringBuilder operationHistoryCsv,
+        int seedCount) throws Exception {
+        long historiesChecked = coverage.stream()
+            .filter(ElectionSimulation.WorkloadCoverage::historyChecked).count();
+        long violations = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::historyViolations).sum();
+        long operations = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::historyOperations).sum();
+        long unknownOutcomes = coverage.stream()
+            .mapToLong(ElectionSimulation.WorkloadCoverage::unknownOutcomes).sum();
+        Path results = Path.of("../docs/results");
+        Files.createDirectories(results);
+        String reportName = "phase5-linearizability-results-" + seedCount;
+        Files.writeString(results.resolve(reportName + ".csv"), csv);
+        String historyName = "phase5-linearizability-histories-" + seedCount + ".csv";
+        Files.writeString(results.resolve(historyName), operationHistoryCsv);
+        String report = """
+            # Phase 5 Linearizability Simulation Results (%d seeds)
+
+            - Histories checked: %d
+            - Linearizability violations: %d
+            - Client operations recorded: %d
+            - Outcome-unknown operations with open-ended return times: %d
+            - Per-seed checker counts and outcomes: [%s.csv](./%s.csv)
+            - Recorded operation histories, including invoke/return times, arguments and results: [%s](./%s)
+
+            Each seed ran one continuous client history during partitions, message loss,
+            leader changes, a node crash/recovery, and post-fault healing. The checker models
+            PUT, GET, DELETE, and CAS operations; times out calls without inventing a response.
+            """.formatted(seedCount, historiesChecked, violations, operations,
+                unknownOutcomes, reportName, reportName, historyName, historyName);
+        Files.writeString(results.resolve(reportName + ".md"), report);
+    }
+
+    private static void appendOperationHistory(
+        StringBuilder csv, long seed, List<HistoryOperation> history) {
+        for (HistoryOperation operation : history) {
+            HistoryOperation.Result result = operation.result();
+            csv.append(seed).append(',')
+                .append(csvField(operation.id())).append(',')
+                .append(csvField(operation.clientId())).append(',')
+                .append(operation.sequence()).append(',')
+                .append(operation.type()).append(',')
+                .append(csvField(operation.key())).append(',')
+                .append(csvField(operation.expected())).append(',')
+                .append(csvField(operation.value())).append(',')
+                .append(operation.invokeTime()).append(',')
+                .append(operation.returnTime() == null ? "" : operation.returnTime())
+                .append(',')
+                .append(operation.timeoutObservedAt() == null
+                    ? "" : operation.timeoutObservedAt()).append(',')
+                .append(operation.outcomeUnknown() ? "OUTCOME_UNKNOWN" : "COMPLETED")
+                .append(',')
+                .append(csvField(result == null ? null : result.value())).append(',')
+                .append(result != null && result.value() == null).append(',')
+                .append(result == null || result.casSuccess() == null
+                    ? "" : result.casSuccess()).append('\n');
+        }
+    }
+
+    private static String csvField(String value) {
+        if (value == null) return "";
+        return "\"" + value.replace("\"", "\"\"") + "\"";
+    }
+
+    private static double median(List<Long> sorted) {
+        int middle = sorted.size() / 2;
+        return sorted.size() % 2 == 0
+            ? (sorted.get(middle - 1) + sorted.get(middle)) / 2.0
+            : sorted.get(middle);
     }
 }

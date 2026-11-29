@@ -1,5 +1,7 @@
 dependencies {
     implementation(project(":raft-core"))
+    implementation(project(":checker"))
+    implementation(project(":statemachine"))
 }
 
 tasks.test {
