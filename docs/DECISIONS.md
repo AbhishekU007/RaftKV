@@ -66,11 +66,11 @@
 - **Choice:** Record invoke/return times, operation arguments, results, client identity and sequence. Search each key independently with a memoized `(completed-operation set, register value, dedupe results)` state. A call with no observed return is an optional pending operation: it may be omitted or linearized after invocation, but no response is fabricated. Repeated writes with the same `(clientId, seq)` must preserve the first applied result and state effect.
 - **Consequences:** Completed responses are checked against PUT/GET/DELETE/CAS semantics, idempotent retry behavior, and real-time precedence. Each configured faulted seed is checked once; the hand-written corpus checks both accepted and rejected examples. See the [500-seed](./results/phase5-linearizability-results-500.md) and [5,000-seed](./results/phase5-linearizability-results-5000.md) totals and the [production-path mutation matrix](./results/mutation-table.md).
 
-## ADR-0012: Simulator Log Indexing During Snapshot Compaction
+## ADR-0012: Log Indexing During Snapshot Compaction
 
-- **Context:** A durable snapshot may be recorded before the covered WAL prefix has been physically discarded. During this crash window, the in-memory log still begins at its previous `logStartIndex`, not necessarily at `lastIncludedIndex + 1`.
-- **Choice:** Simulator invariant checks map entries in `RaftNode.log()` using the durable WAL `logStartIndex`. The snapshot boundary is used only to describe compacted state, not as the retained-list offset until compaction advances the WAL start.
-- **Consequences:** Leader Completeness and Leader Append-Only checks remain correct during the durable-snapshot/pre-compaction state. Seed 731 is retained as a regression for this boundary case.
+- **Context:** Snapshot compaction makes the retained in-memory log a suffix, so its list size is not an absolute Raft index. A durable snapshot may also be recorded before the covered WAL prefix has been physically discarded; during that crash window, the in-memory log still begins at its previous `logStartIndex`, not necessarily at `lastIncludedIndex + 1`.
+- **Choice:** Production assigns a new proposal index from `storage.lastLogIndex() + 1`. Simulator invariant checks map entries in `RaftNode.log()` using the durable WAL `logStartIndex`; the snapshot boundary is not used as the retained-list offset until compaction advances the WAL start.
+- **Consequences:** Writes after snapshot compaction use the correct absolute index, and Leader Completeness and Leader Append-Only checks remain correct during the durable-snapshot/pre-compaction state. The server regression `writeAfterSnapshotUsesTheAbsoluteLogIndex` and simulator seed 731 cover these boundaries.
 
 ## ADR-0013: Long-Isolation Unknown-Outcome Probe
 
@@ -83,6 +83,18 @@
 - **Context:** The simulator must demonstrate that comparing candidate log freshness by index alone can violate Raft safety, without changing production defaults or reading mutation flags from global state inside `raft-core`.
 - **Choice:** Inject a small `LogFreshnessPolicy` at `RaftNode` construction. The normal constructor supplies the required last-term-then-index comparison; simulator mutation mode injects index-only comparison for PreVote and RequestVote.
 - **Consequences:** The core remains event-driven and deterministic. Across 500 mutated seeds, Leader Completeness fired in 13 seeds (first 103) and another invariant fired in 12; the correct default and seed-621/731 regressions pass. See [mutation evidence](./results/phase5b-vote-freshness-index-only-500.md).
+
+## ADR-0015: Preserve Static Peer Addresses During Partition Healing
+
+- **Context:** The Compose cluster advertises static peer addresses (`172.30.0.11`–`.13`). During reproduction, `n1` was reallocated from `172.30.0.11` to `172.30.0.2` after a disconnect/reconnect without its prior address; peers still targeted `.11`, so `awaitLeader` could not observe a stable, converged three-node leader.
+- **Choice:** Capture the container's IPv4 address before disconnecting and reconnect it with that address and its Compose alias. Keep the peer list and service addresses static.
+- **Consequences:** The harness regression checks the reconnect command preserves both IP and alias. The four measured chaos runs all completed leader discovery and passed; their evidence is in the [1m](./results/phase6-chaos-1m.md), [15m](./results/phase6-chaos-15m.md), [1h](./results/phase6-chaos-1h.md), and [44m](./results/phase6-chaos-44m.md) reports.
+
+## ADR-0016: Gate Chaos Results on Completed Fault Coverage
+
+- **Context:** A short or partially interrupted run must not appear successful with trivial write volume or missing nemesis actions.
+- **Choice:** Require a duration-scaled minimum of acknowledged writes, at least one completed event of every nemesis type, the minimum completed-event count, successful post-heal reads, and a passing linearizability check. Report recorded and completed events separately, along with operations, unknown outcomes, and node restarts.
+- **Consequences:** Interrupted actions are visible but do not count toward completed-event gates. Across the four runs, 7,200,131 ms of chaos produced 19,142 operations, 6,364 acknowledged writes, 7,697 unknown outcomes, and 3,271 node restarts; all histories passed and no acknowledged write was lost. The 1h and 44m runs each recorded one interrupted final `RESTART_ALL`.
 
 ## Mutation Test Results
 
