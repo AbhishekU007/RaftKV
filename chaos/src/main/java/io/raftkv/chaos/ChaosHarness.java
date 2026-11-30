@@ -1,0 +1,942 @@
+package io.raftkv.chaos;
+
+import io.raftkv.checker.HistoryOperation;
+import io.raftkv.checker.LinearizabilityChecker;
+import io.raftkv.server.ClientRequest;
+import io.raftkv.server.ClientResponse;
+import io.raftkv.server.RaftKvClient;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Collection;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+
+public final class ChaosHarness {
+    private static final List<String> NODE_IDS = List.of("n1", "n2", "n3");
+    private static final List<String> KEYS = List.of(
+        "key-0", "key-1", "key-2", "key-3", "key-4", "key-5", "key-6", "key-7");
+    private static final int CLIENT_COUNT = 4;
+    private static final long DEFAULT_SEED = 0x524146544b56L;
+
+    private ChaosHarness() {}
+
+    public static void main(String[] args) throws Exception {
+        Config config = Config.parse(args);
+        Path root = Path.of("").toAbsolutePath();
+        Path outputDirectory = root.resolve("docs").resolve("results");
+        Files.createDirectories(outputDirectory);
+
+        DockerControl docker = new DockerControl(root, config.project());
+        Map<String, String> targets = new LinkedHashMap<>();
+        targets.put("n1", "127.0.0.1:7001");
+        targets.put("n2", "127.0.0.1:7002");
+        targets.put("n3", "127.0.0.1:7003");
+
+        ConcurrentLinkedQueue<HistoryOperation> history = new ConcurrentLinkedQueue<>();
+        ConcurrentLinkedQueue<ChaosEvent> events = new ConcurrentLinkedQueue<>();
+        Map<String, LongAdder> operationCounts = new ConcurrentHashMap<>();
+        Map<String, String> observedValues = new ConcurrentHashMap<>();
+        LongAdder acknowledgedWrites = new LongAdder();
+        LongAdder unknownOutcomes = new LongAdder();
+        LongAdder clientErrors = new LongAdder();
+        AtomicLong elapsedMillis = new AtomicLong();
+        AtomicBoolean clientsRunning = new AtomicBoolean(true);
+        AtomicBoolean finalReadsComplete = new AtomicBoolean(true);
+        Instant startedAt = Instant.now();
+        String runId = Long.toString(startedAt.toEpochMilli());
+        long startNanos = System.nanoTime();
+        long durationNanos = config.duration().toNanos();
+
+        System.out.printf("CHAOS_START project=%s duration=%s clients=%d keys=%d seed=%d%n",
+            config.project(), config.durationText(), CLIENT_COUNT, KEYS.size(), config.seed());
+
+        try (RaftKvClient client = new RaftKvClient(targets, Duration.ofMillis(750), 3);
+             StatusClients statusClients = new StatusClients(targets)) {
+            awaitLeader(statusClients, Duration.ofSeconds(30));
+            initializeKeys(client, history, operationCounts, startNanos,
+                acknowledgedWrites, runId);
+            for (String key : KEYS) observedValues.put(key, "initial-" + key);
+
+            long workloadStartNanos = System.nanoTime();
+            long deadlineNanos = workloadStartNanos + durationNanos;
+            ExecutorService workers = Executors.newFixedThreadPool(CLIENT_COUNT);
+            CountDownLatch clientStart = new CountDownLatch(1);
+            List<Future<?>> workerTasks = new ArrayList<>();
+            for (int i = 0; i < CLIENT_COUNT; i++) {
+                int clientIndex = i;
+                workerTasks.add(workers.submit(() -> runClient(clientIndex, client, history,
+                    runId, operationCounts, observedValues, acknowledgedWrites,
+                    unknownOutcomes, clientErrors,
+                    clientsRunning, clientStart, startNanos, deadlineNanos, config.seed())));
+            }
+
+            try (Nemesis nemesis = new Nemesis(docker, events, startNanos,
+                deadlineNanos, config.seed())) {
+                nemesis.start();
+                clientStart.countDown();
+                while (System.nanoTime() < deadlineNanos) {
+                    Thread.sleep(100);
+                }
+                elapsedMillis.set(TimeUnit.NANOSECONDS.toMillis(
+                    System.nanoTime() - workloadStartNanos));
+                clientsRunning.set(false);
+                nemesis.stop();
+                workers.shutdown();
+                if (!workers.awaitTermination(45, TimeUnit.SECONDS)) {
+                    workers.shutdownNow();
+                    throw new IllegalStateException("Client workers did not stop within 45 seconds");
+                }
+                for (Future<?> task : workerTasks) task.get();
+                nemesis.throwIfFailed();
+            } finally {
+                clientsRunning.set(false);
+                workers.shutdownNow();
+                if (!workers.awaitTermination(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Client workers failed to terminate");
+                }
+            }
+
+            awaitLeader(statusClients, Duration.ofSeconds(30));
+            recordFinalReads(client, history, operationCounts, startNanos,
+                finalReadsComplete, runId);
+        }
+
+        List<HistoryOperation> historySnapshot = List.copyOf(history);
+        List<ChaosEvent> eventSnapshot = List.copyOf(events);
+        long operationCount = historySnapshot.size();
+        long unknownCount = historySnapshot.stream()
+            .filter(HistoryOperation::outcomeUnknown).count();
+        LinearizabilityChecker.CheckResult check =
+            new LinearizabilityChecker().check(historySnapshot);
+        long recordedEventCount = eventSnapshot.size();
+        Map<FaultType, Long> eventCounts = countEvents(eventSnapshot);
+        long completedEventCount = eventCounts.values().stream()
+            .mapToLong(Long::longValue).sum();
+        long minimumAcknowledgedWrites = config.minimumAcknowledgedWrites();
+        List<String> acceptanceFailures = acceptanceFailures(check, finalReadsComplete.get(),
+            acknowledgedWrites.sum(), minimumAcknowledgedWrites, eventCounts,
+            completedEventCount, config.minimumEvents());
+        boolean accepted = acceptanceFailures.isEmpty();
+        long restartedNodes = eventCounts.getOrDefault(FaultType.KILL_RESTART, 0L)
+            + 3L * eventCounts.getOrDefault(FaultType.RESTART_ALL, 0L);
+
+        String stem = "phase6-chaos-" + safeLabel(config.durationText());
+        Path historyPath = outputDirectory.resolve(stem + "-history.csv");
+        Path eventsPath = outputDirectory.resolve(stem + "-events.csv");
+        Path reportPath = outputDirectory.resolve(stem + ".md");
+        writeHistory(historyPath, historySnapshot);
+        writeEvents(eventsPath, eventSnapshot);
+        writeReport(reportPath, config, startedAt, elapsedMillis.get(), historySnapshot,
+            operationCounts, acknowledgedWrites.sum(), minimumAcknowledgedWrites,
+            unknownOutcomes.sum(), restartedNodes,
+            clientErrors.sum(), finalReadsComplete.get(), check, eventSnapshot, eventCounts,
+            historyPath.getFileName().toString(), eventsPath.getFileName().toString(),
+            acceptanceFailures);
+
+        System.out.printf(
+            "CHAOS_COMPLETE status=%s actual_chaos_ms=%d operations=%d "
+                + "acknowledged_writes=%d unknown=%d nemesis_events_completed=%d "
+                + "nemesis_events_recorded=%d nemesis_events_incomplete=%d "
+                + "nodes_restarted=%d histories_checked=1 violations=%d%n",
+            accepted ? "PASS" : "FAIL", elapsedMillis.get(), operationCount,
+            acknowledgedWrites.sum(), unknownCount, completedEventCount,
+            recordedEventCount, recordedEventCount - completedEventCount,
+            restartedNodes,
+            check.linearizable() ? 0 : 1);
+        System.out.println("REPORT " + reportPath.toAbsolutePath());
+        System.out.println("HISTORY " + historyPath.toAbsolutePath());
+        System.out.println("EVENTS " + eventsPath.toAbsolutePath());
+
+        if (!accepted) {
+            throw new IllegalStateException("Chaos acceptance criteria failed; see " + reportPath);
+        }
+    }
+
+    private static void initializeKeys(RaftKvClient client, Collection<HistoryOperation> history,
+                                       Map<String, LongAdder> operationCounts,
+                                       long startNanos, LongAdder acknowledgedWrites,
+                                       String runId) {
+        String clientId = "chaos-initializer-" + runId;
+        long sequence = 0;
+        for (String key : KEYS) {
+            sequence++;
+            String value = "initial-" + key;
+            long invoke = elapsed(startNanos);
+            ClientResponse response = client.put(clientId, sequence, key, value);
+            long returned = elapsed(startNanos);
+            requireOk(response, "initial PUT " + key);
+            operationCounts.computeIfAbsent("PUT", ignored -> new LongAdder()).increment();
+            history.add(HistoryOperation.completed(
+                "init-" + runId + "-" + key, clientId, sequence, HistoryOperation.Type.PUT,
+                key, null, value, invoke, returned, HistoryOperation.Result.writeOk()));
+            acknowledgedWrites.increment();
+        }
+    }
+
+    private static void runClient(int clientIndex, RaftKvClient client,
+                                  Collection<HistoryOperation> history,
+                                  String runId,
+                                  Map<String, LongAdder> operationCounts,
+                                  Map<String, String> observedValues,
+                                  LongAdder acknowledgedWrites, LongAdder unknownOutcomes,
+                                  LongAdder clientErrors, AtomicBoolean running,
+                                  CountDownLatch startGate, long startNanos,
+                                  long deadlineNanos, long seed) {
+        try {
+            startGate.await();
+            Random random = new Random(seed ^ (0x9e3779b97f4a7c15L * (clientIndex + 1L)));
+            String clientId = "chaos-client-" + runId + "-" + clientIndex;
+            long sequence = 0;
+            long operationId = 0;
+            while (running.get() && System.nanoTime() < deadlineNanos) {
+                operationId++;
+                String key = KEYS.get(random.nextInt(KEYS.size()));
+                int choice = random.nextInt(100);
+                HistoryOperation.Type type = choice < 45
+                    ? HistoryOperation.Type.GET
+                    : choice < 82 ? HistoryOperation.Type.PUT
+                    : HistoryOperation.Type.CAS;
+                long writeSequence = type == HistoryOperation.Type.GET ? 0 : ++sequence;
+                String value = type == HistoryOperation.Type.PUT || type == HistoryOperation.Type.CAS
+                    ? clientId + "-" + writeSequence + "-" + random.nextInt(1_000_000)
+                    : null;
+                String expected = type == HistoryOperation.Type.CAS
+                    ? (random.nextBoolean() ? observedValues.get(key)
+                        : "unmatched-" + random.nextInt(1_000_000))
+                    : null;
+                long invoke = elapsed(startNanos);
+                String id = clientId + "-" + operationId;
+                operationCounts.computeIfAbsent(type.name(), ignored -> new LongAdder()).increment();
+                try {
+                    ClientResponse response = switch (type) {
+                        case GET -> client.get(key);
+                        case PUT -> client.put(clientId, writeSequence, key, value);
+                        case CAS -> client.cas(clientId, writeSequence, key, expected, value);
+                        case DELETE -> client.delete(clientId, writeSequence, key);
+                    };
+                    long returned = elapsed(startNanos);
+                    requireOk(response, type + " " + key);
+                    HistoryOperation.Result result = switch (type) {
+                        case GET -> HistoryOperation.Result.read(response.value());
+                        case PUT, DELETE -> HistoryOperation.Result.writeOk();
+                        case CAS -> HistoryOperation.Result.cas(
+                            response.casSuccess(), response.value());
+                    };
+                    history.add(HistoryOperation.completed(id, clientId, writeSequence,
+                        type, key, expected, value, invoke, returned, result));
+                    if (type != HistoryOperation.Type.GET) acknowledgedWrites.increment();
+                    if (type == HistoryOperation.Type.PUT) observedValues.put(key, value);
+                    else if (type == HistoryOperation.Type.GET
+                        || type == HistoryOperation.Type.CAS) {
+                        observedValues.put(key, response.value());
+                    }
+                } catch (RuntimeException error) {
+                    long observedAt = Math.max(invoke, elapsed(startNanos));
+                    history.add(HistoryOperation.outcomeUnknown(id, clientId, writeSequence,
+                        type, key, expected, value, invoke, observedAt));
+                    unknownOutcomes.increment();
+                    clientErrors.increment();
+                }
+                Thread.sleep(800 + random.nextInt(1_201));
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void recordFinalReads(RaftKvClient client, Collection<HistoryOperation> history,
+                                         Map<String, LongAdder> operationCounts,
+                                         long startNanos, AtomicBoolean allReadsSucceeded,
+                                         String runId) {
+        long sequence = 0;
+        for (String key : KEYS) {
+            long invoke = elapsed(startNanos);
+            try {
+                ClientResponse response = client.get(key);
+                long returned = elapsed(startNanos);
+                requireOk(response, "final GET " + key);
+                operationCounts.computeIfAbsent("GET", ignored -> new LongAdder()).increment();
+                history.add(HistoryOperation.completed(
+                    "final-" + runId + "-" + key, "chaos-final-reader-" + runId, sequence++,
+                    HistoryOperation.Type.GET, key, null, null, invoke, returned,
+                    HistoryOperation.Result.read(response.value())));
+            } catch (RuntimeException error) {
+                long observedAt = Math.max(invoke, elapsed(startNanos));
+                history.add(HistoryOperation.outcomeUnknown(
+                    "final-" + runId + "-" + key, "chaos-final-reader-" + runId, sequence++,
+                    HistoryOperation.Type.GET, key, null, null, invoke, observedAt));
+                allReadsSucceeded.set(false);
+                System.err.println("Final read failed for " + key + ": " + error);
+            }
+        }
+    }
+
+    private static void awaitLeader(StatusClients clients, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        String stableLeader = null;
+        int stableObservations = 0;
+        Map<String, String> lastObservation = Map.of();
+        while (System.nanoTime() < deadline) {
+            Map<String, ClientResponse> responses = new LinkedHashMap<>();
+            Map<String, String> observation = new LinkedHashMap<>();
+            for (Map.Entry<String, RaftKvClient> entry : clients.clients().entrySet()) {
+                try {
+                    ClientResponse status = entry.getValue().status();
+                    responses.put(entry.getKey(), status);
+                    observation.put(entry.getKey(), String.format(
+                        "nodeId=%s status=%s role=%s term=%d leaderId=%s commit=%d applied=%d",
+                        status.nodeId(), status.status(), status.role(), status.term(),
+                        status.leaderId(), status.commitIndex(), status.lastApplied()));
+                } catch (RuntimeException error) {
+                    observation.put(entry.getKey(), "RPC_ERROR " + error);
+                }
+            }
+            lastObservation = Map.copyOf(observation);
+            List<ClientResponse> leaders = responses.values().stream()
+                .filter(status -> "LEADER".equals(status.role())).toList();
+            if (responses.size() == NODE_IDS.size() && leaders.size() == 1) {
+                ClientResponse leader = leaders.get(0);
+                boolean converged = responses.values().stream().allMatch(status ->
+                    status.status() == ClientResponse.Status.OK
+                        && status.term() == leader.term()
+                        && leader.nodeId().equals(status.leaderId()));
+                String leaderObservation = leader.nodeId() + ":" + leader.term();
+                if (converged && leaderObservation.equals(stableLeader)) stableObservations++;
+                else if (converged) stableObservations = 1;
+                else stableObservations = 0;
+                stableLeader = converged ? leaderObservation : null;
+                if (stableObservations >= 3) return;
+            } else {
+                stableLeader = null;
+                stableObservations = 0;
+            }
+            Thread.sleep(100);
+        }
+        System.err.println("LEADER_DISCOVERY_TIMEOUT timeout=" + timeout
+            + " last_observation=" + lastObservation);
+        throw new IllegalStateException("No stable three-node leader found within " + timeout
+            + "; last observation: " + lastObservation);
+    }
+
+    static List<String> acceptanceFailures(LinearizabilityChecker.CheckResult check,
+                                           boolean finalReadsComplete,
+                                           long acknowledgedWrites,
+                                           long minimumAcknowledgedWrites,
+                                           Map<FaultType, Long> eventCounts,
+                                           long totalEvents, long minimumEvents) {
+        List<String> failures = new ArrayList<>();
+        if (!check.linearizable()) failures.add("history is not linearizable");
+        if (!finalReadsComplete) failures.add("not all post-heal reads succeeded");
+        if (acknowledgedWrites < minimumAcknowledgedWrites) {
+            failures.add("acknowledged writes " + acknowledgedWrites + " below minimum "
+                + minimumAcknowledgedWrites);
+        }
+        for (FaultType type : FaultType.values()) {
+            if (eventCounts.getOrDefault(type, 0L) == 0) {
+                failures.add("no completed " + type + " nemesis event");
+            }
+        }
+        if (totalEvents < minimumEvents) {
+            failures.add("completed nemesis events " + totalEvents
+                + " below minimum " + minimumEvents);
+        }
+        return List.copyOf(failures);
+    }
+
+    private static void requireOk(ClientResponse response, String operation) {
+        if (response.status() != ClientResponse.Status.OK) {
+            throw new IllegalStateException(operation + " returned " + response.status());
+        }
+    }
+
+    private static long elapsed(long startNanos) {
+        return Math.max(0, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
+    }
+
+    static Map<FaultType, Long> countEvents(Iterable<ChaosEvent> events) {
+        Map<FaultType, Long> counts = new EnumMap<>(FaultType.class);
+        for (FaultType type : FaultType.values()) counts.put(type, 0L);
+        for (ChaosEvent event : events) {
+            if (event.result().equals("completed")) {
+                counts.compute(event.type(), (ignored, count) -> count + 1);
+            }
+        }
+        return counts;
+    }
+
+    private static void writeHistory(Path path, Collection<HistoryOperation> input) throws IOException {
+        List<HistoryOperation> history = new ArrayList<>(input);
+        history.sort(java.util.Comparator.comparingLong(HistoryOperation::invokeTime)
+            .thenComparing(HistoryOperation::id));
+        try (var writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
+            writer.write("id,client_id,sequence,op,key,expected,value,invoke_ms,return_ms,"
+                + "timeout_observed_ms,outcome,value_result,cas_success");
+            writer.newLine();
+            for (HistoryOperation operation : history) {
+                HistoryOperation.Result result = operation.result();
+                writeCsvRow(writer, List.of(
+                    operation.id(), operation.clientId(), Long.toString(operation.sequence()),
+                    operation.type().name(), operation.key(), nullToEmpty(operation.expected()),
+                    nullToEmpty(operation.value()), Long.toString(operation.invokeTime()),
+                    nullableLong(operation.returnTime()),
+                    nullableLong(operation.timeoutObservedAt()),
+                    operation.outcomeUnknown() ? "unknown" : "completed",
+                    result == null ? "" : nullToEmpty(result.value()),
+                    result == null || result.casSuccess() == null
+                        ? "" : result.casSuccess().toString()));
+            }
+        }
+    }
+
+    private static void writeEvents(Path path, Iterable<ChaosEvent> events) throws IOException {
+        try (var writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
+            writer.write("started_ms,finished_ms,action,target,result");
+            writer.newLine();
+            for (ChaosEvent event : events) {
+                writeCsvRow(writer, List.of(Long.toString(event.startedMs()),
+                    Long.toString(event.finishedMs()), event.type().name(),
+                    event.target(), event.result()));
+            }
+        }
+    }
+
+    private static void writeReport(Path path, Config config, Instant startedAt,
+                                    long actualDurationMillis,
+                                    Collection<HistoryOperation> history,
+                                    Map<String, LongAdder> operationCounts,
+                                    long acknowledgedWrites, long minimumAcknowledgedWrites,
+                                    long unknownOutcomes, long restartedNodes,
+                                    long clientErrors, boolean finalReadsComplete,
+                                    LinearizabilityChecker.CheckResult check,
+                                    Collection<ChaosEvent> events,
+                                    Map<FaultType, Long> eventCounts,
+                                    String historyFile, String eventsFile,
+                                    List<String> acceptanceFailures) throws IOException {
+        long completed = history.stream().filter(operation -> !operation.outcomeUnknown()).count();
+        long unknown = history.size() - completed;
+        long completedEvents = eventCounts.values().stream().mapToLong(Long::longValue).sum();
+        long incompleteEvents = events.size() - completedEvents;
+        StringBuilder report = new StringBuilder();
+        report.append("# Phase 6 Chaos Run\n\n")
+            .append("- Started: ").append(startedAt).append('\n')
+            .append("- Requested duration: ").append(config.durationText()).append('\n')
+            .append("- Actual chaos duration: ").append(actualDurationMillis).append(" ms\n")
+            .append("- Seed: ").append(config.seed()).append('\n')
+            .append("- Nodes: 3 (n1, n2, n3); concurrent clients: ")
+            .append(CLIENT_COUNT).append("; keys: ").append(KEYS.size()).append('\n')
+            .append("- Acknowledged writes: ").append(acknowledgedWrites).append('\n')
+            .append("- Minimum acknowledged writes required: ")
+            .append(minimumAcknowledgedWrites).append('\n')
+            .append("- Unknown outcomes: ").append(unknown).append(" (client request failures: ")
+            .append(clientErrors).append(")\n")
+            .append("- Final post-heal reads: ").append(finalReadsComplete ? "8/8 passed" : "incomplete")
+            .append('\n')
+            .append("- Acknowledged writes lost: ")
+            .append(acceptanceFailures.isEmpty() ? "0"
+                : "not established (run failed acceptance)")
+            .append(" (history checker and post-heal reads)\n")
+            .append("- History operations: ").append(history.size()).append(" (completed: ")
+            .append(completed).append(", unknown: ").append(unknown).append(")\n")
+            .append("- Linearizability: ").append(check.linearizable() ? "PASS" : "FAIL")
+            .append("; histories checked: 1; violations: ")
+            .append(check.linearizable() ? 0 : 1)
+            .append("; partitions: ").append(check.keyPartitions())
+            .append("; explored states: ").append(check.exploredStates()).append('\n')
+            .append("- Nemesis events: ").append(completedEvents).append(" completed, ")
+            .append(events.size()).append(" recorded (").append(incompleteEvents)
+            .append(" incomplete; required completed minimum: ")
+            .append(config.minimumEvents()).append(")\n")
+            .append("- Nodes restarted: ").append(restartedNodes).append('\n')
+            .append("- Nemesis action counts:\n");
+        for (FaultType type : FaultType.values()) {
+            report.append("  - ").append(type).append(": ")
+                .append(eventCounts.getOrDefault(type, 0L)).append('\n');
+        }
+        report.append("- Operation counts:\n");
+        operationCounts.entrySet().stream().sorted(Map.Entry.comparingByKey())
+            .forEach(entry -> report.append("  - ").append(entry.getKey()).append(": ")
+                .append(entry.getValue().sum()).append('\n'));
+        report.append("- Acceptance failures:\n");
+        if (acceptanceFailures.isEmpty()) {
+            report.append("  - none\n");
+        } else {
+            acceptanceFailures.forEach(failure ->
+                report.append("  - ").append(failure).append('\n'));
+        }
+        report.append("- Events recorded: ").append(events.size()).append(" (")
+            .append(completedEvents).append(" completed, ")
+            .append(incompleteEvents).append(" incomplete)")
+            .append('\n')
+            .append("- Result: ").append(acceptanceFailures.isEmpty() ? "PASS" : "FAIL").append('\n')
+            .append("- History CSV: [").append(historyFile).append("](./")
+            .append(historyFile).append(")\n")
+            .append("- Nemesis CSV: [").append(eventsFile).append("](./")
+            .append(eventsFile).append(")\n");
+        Files.writeString(path, report, StandardCharsets.UTF_8);
+    }
+
+    private static void writeCsvRow(java.io.BufferedWriter writer, List<String> fields)
+        throws IOException {
+        for (int i = 0; i < fields.size(); i++) {
+            if (i > 0) writer.write(',');
+            String field = fields.get(i);
+            writer.write('"');
+            writer.write(field.replace("\"", "\"\""));
+            writer.write('"');
+        }
+        writer.newLine();
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String nullableLong(Long value) {
+        return value == null ? "" : value.toString();
+    }
+
+    private static String safeLabel(String value) {
+        return value.replaceAll("[^A-Za-z0-9-]", "");
+    }
+
+    record ChaosEvent(long startedMs, long finishedMs, FaultType type,
+                      String target, String result) {}
+
+    enum FaultType {
+        KILL_RESTART, PAUSE_RESUME, PARTITION_HEAL, LATENCY, PACKET_LOSS, RESTART_ALL
+    }
+
+    record Config(Duration duration, String durationText, String project,
+                  long seed, long minimumEvents) {
+        static Config parse(String[] args) {
+            String durationValue = null;
+            String project = "raftkv-chaos";
+            long seed = DEFAULT_SEED;
+            Long requestedMinimum = null;
+            for (int i = 0; i < args.length; i++) {
+                switch (args[i]) {
+                    case "--duration" -> durationValue = requireValue(args, ++i, "--duration");
+                    case "--project" -> project = requireValue(args, ++i, "--project");
+                    case "--seed" -> seed = Long.parseLong(requireValue(args, ++i, "--seed"));
+                    case "--min-events" -> requestedMinimum =
+                        Long.parseLong(requireValue(args, ++i, "--min-events"));
+                    default -> throw new IllegalArgumentException("Unknown argument: " + args[i]);
+                }
+            }
+            if (durationValue == null) {
+                throw new IllegalArgumentException("usage: --duration <time> [--project name]");
+            }
+            Duration duration = parseDuration(durationValue);
+            if (duration.isZero() || duration.isNegative()) {
+                throw new IllegalArgumentException("duration must be positive");
+            }
+            if (!project.matches("[A-Za-z0-9][A-Za-z0-9_-]*")) {
+                throw new IllegalArgumentException("invalid Compose project name: " + project);
+            }
+            long minimumEvents = requestedMinimum != null ? requestedMinimum
+                : duration.compareTo(Duration.ofMinutes(1)) > 0 ? 200
+                    : FaultType.values().length;
+            if (minimumEvents < 1) {
+                throw new IllegalArgumentException("minimum event count must be positive");
+            }
+            return new Config(duration, durationValue, project, seed, minimumEvents);
+        }
+
+        long minimumAcknowledgedWrites() {
+            return Math.max(20, (duration.toSeconds() + 1) / 2);
+        }
+
+        private static String requireValue(String[] args, int index, String option) {
+            if (index >= args.length) throw new IllegalArgumentException("missing value for " + option);
+            return args[index];
+        }
+
+        static Duration parseDuration(String text) {
+            if (!text.matches("[1-9][0-9]*[smh]")) {
+                throw new IllegalArgumentException("duration must look like 30s, 5m or 2h");
+            }
+            long amount = Long.parseLong(text.substring(0, text.length() - 1));
+            return switch (text.charAt(text.length() - 1)) {
+                case 's' -> Duration.ofSeconds(amount);
+                case 'm' -> Duration.ofMinutes(amount);
+                case 'h' -> Duration.ofHours(amount);
+                default -> throw new IllegalArgumentException("unsupported duration unit");
+            };
+        }
+    }
+
+    static List<String> dockerNetworkConnectCommand(String network, String container,
+                                                    String address, String alias) {
+        return List.of("docker", "network", "connect", "--ip", address,
+            "--alias", alias, network, container);
+    }
+
+    private static final class StatusClients implements AutoCloseable {
+        private final Map<String, RaftKvClient> clients = new LinkedHashMap<>();
+
+        private StatusClients(Map<String, String> targets) {
+            targets.forEach((id, target) -> clients.put(id, new RaftKvClient(
+                Map.of(id, target), Duration.ofMillis(500), 1)));
+        }
+
+        private Map<String, RaftKvClient> clients() {
+            return clients;
+        }
+
+        @Override
+        public void close() {
+            clients.values().forEach(RaftKvClient::close);
+        }
+    }
+
+    private static final class Nemesis implements AutoCloseable {
+        private static final long MIN_FAULT_MILLIS = 250;
+        private static final long FAULT_VARIANCE_MILLIS = 351;
+        private final DockerControl docker;
+        private final ConcurrentLinkedQueue<ChaosEvent> events;
+        private final long startNanos;
+        private final long deadlineNanos;
+        private final Random random;
+        private final AtomicBoolean running = new AtomicBoolean();
+        private final Set<String> paused = ConcurrentHashMap.newKeySet();
+        private final Set<String> killed = ConcurrentHashMap.newKeySet();
+        private final Set<String> disconnected = ConcurrentHashMap.newKeySet();
+        private final Set<String> impaired = ConcurrentHashMap.newKeySet();
+        private final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        private Thread thread;
+        private List<FaultType> cycle;
+        private int cycleIndex;
+
+        private Nemesis(DockerControl docker, ConcurrentLinkedQueue<ChaosEvent> events,
+                        long startNanos, long deadlineNanos, long seed) {
+            this.docker = docker;
+            this.events = events;
+            this.startNanos = startNanos;
+            this.deadlineNanos = deadlineNanos;
+            this.random = new Random(seed ^ 0x6a09e667f3bcc909L);
+        }
+
+        private void start() {
+            if (!running.compareAndSet(false, true)) {
+                throw new IllegalStateException("nemesis already started");
+            }
+            thread = new Thread(this::run, "raftkv-chaos-nemesis");
+            thread.setDaemon(false);
+            thread.start();
+        }
+
+        private void run() {
+            try {
+                while (running.get() && System.nanoTime() < deadlineNanos) {
+                    FaultType type = nextType();
+                    String target = type == FaultType.RESTART_ALL
+                        ? "n1,n2,n3" : NODE_IDS.get(random.nextInt(NODE_IDS.size()));
+                    perform(type, target);
+                    Thread.sleep(200 + random.nextInt(601));
+                }
+            } catch (InterruptedException interrupted) {
+                if (running.get()) failure.compareAndSet(null, interrupted);
+                Thread.currentThread().interrupt();
+            } catch (Throwable error) {
+                failure.compareAndSet(null, error);
+                running.set(false);
+            } finally {
+                running.set(false);
+                restoreAll();
+            }
+        }
+
+        private FaultType nextType() {
+            if (cycle == null || cycleIndex == cycle.size()) {
+                cycle = new ArrayList<>(List.of(FaultType.values()));
+                Collections.shuffle(cycle, random);
+                cycleIndex = 0;
+            }
+            return cycle.get(cycleIndex++);
+        }
+
+        private void perform(FaultType type, String target) throws InterruptedException {
+            long started = elapsed(startNanos);
+            String result = "completed";
+            try {
+                switch (type) {
+                    case KILL_RESTART -> killAndRestart(target);
+                    case PAUSE_RESUME -> pauseAndResume(target);
+                    case PARTITION_HEAL -> partitionAndHeal(target);
+                    case LATENCY -> impairAndHeal(target, "delay", "120ms", "30ms");
+                    case PACKET_LOSS -> impairAndHeal(target, "loss", "8%");
+                    case RESTART_ALL -> docker.restartAll();
+                }
+            } catch (InterruptedException interrupted) {
+                result = "interrupted";
+                throw interrupted;
+            } catch (Exception error) {
+                result = "failed: " + error.getMessage();
+                throw new IllegalStateException(type + " failed for " + target, error);
+            } finally {
+                events.add(new ChaosEvent(started, elapsed(startNanos), type, target, result));
+            }
+        }
+
+        private void killAndRestart(String node) throws Exception {
+            String container = docker.container(node);
+            docker.kill(container);
+            killed.add(container);
+            try {
+                faultDelay();
+            } finally {
+                if (killed.remove(container)) docker.start(container);
+            }
+        }
+
+        private void pauseAndResume(String node) throws Exception {
+            String container = docker.container(node);
+            docker.pause(container);
+            paused.add(container);
+            try {
+                faultDelay();
+            } finally {
+                if (paused.remove(container)) docker.unpause(container);
+            }
+        }
+
+        private void partitionAndHeal(String node) throws Exception {
+            String container = docker.container(node);
+            docker.disconnect(container);
+            disconnected.add(container);
+            try {
+                faultDelay();
+            } finally {
+                if (disconnected.remove(container)) docker.connect(container);
+            }
+        }
+
+        private void impairAndHeal(String node, String... impairment) throws Exception {
+            String container = docker.container(node);
+            docker.setNetem(container, impairment);
+            impaired.add(container);
+            try {
+                faultDelay();
+            } finally {
+                if (impaired.remove(container)) docker.clearNetem(container);
+            }
+        }
+
+        private void faultDelay() throws InterruptedException {
+            Thread.sleep(MIN_FAULT_MILLIS + random.nextInt((int) FAULT_VARIANCE_MILLIS));
+        }
+
+        private void stop() throws InterruptedException {
+            running.set(false);
+            if (thread != null) {
+                thread.interrupt();
+                thread.join(TimeUnit.SECONDS.toMillis(30));
+                if (thread.isAlive()) throw new IllegalStateException("nemesis did not stop");
+            }
+            restoreAll();
+        }
+
+        private void throwIfFailed() {
+            Throwable error = failure.get();
+            if (error != null) throw new IllegalStateException("nemesis worker failed", error);
+        }
+
+        private void restoreAll() {
+            for (String container : Set.copyOf(paused)) {
+                try {
+                    docker.unpause(container);
+                    paused.remove(container);
+                } catch (Exception error) {
+                    failure.compareAndSet(null, error);
+                }
+            }
+            for (String container : Set.copyOf(killed)) {
+                try {
+                    docker.start(container);
+                    killed.remove(container);
+                } catch (Exception error) {
+                    failure.compareAndSet(null, error);
+                }
+            }
+            for (String container : Set.copyOf(disconnected)) {
+                try {
+                    docker.connect(container);
+                    disconnected.remove(container);
+                } catch (Exception error) {
+                    failure.compareAndSet(null, error);
+                }
+            }
+            for (String container : Set.copyOf(impaired)) {
+                try {
+                    docker.clearNetem(container);
+                    impaired.remove(container);
+                } catch (Exception error) {
+                    failure.compareAndSet(null, error);
+                }
+            }
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            stop();
+        }
+    }
+
+    private static final class DockerControl {
+        private final Path root;
+        private final List<String> compose;
+        private final Map<String, String> containers = new ConcurrentHashMap<>();
+        private final Map<String, String> aliasesByContainer = new ConcurrentHashMap<>();
+        private final Map<String, String> disconnectedAddresses = new ConcurrentHashMap<>();
+        private volatile String network;
+
+        private DockerControl(Path root, String project) {
+            this.root = root;
+            this.compose = List.of("docker", "compose", "-p", project,
+                "-f", "deploy/docker-compose.yml",
+                "-f", "chaos/docker-compose.override.yml");
+        }
+
+        private String container(String node) throws IOException, InterruptedException {
+            return containers.computeIfAbsent(node, ignored -> {
+                try {
+                    String id = execute(append(compose, "ps", "-q", node)).trim();
+                    if (id.isEmpty()) throw new IllegalStateException("No container for " + node);
+                    aliasesByContainer.put(id, node);
+                    return id;
+                } catch (IOException | InterruptedException error) {
+                    throw new IllegalStateException("Could not locate container for " + node, error);
+                }
+            });
+        }
+
+        private void kill(String container) throws IOException, InterruptedException {
+            execute(List.of("docker", "kill", "--signal=KILL", container));
+        }
+
+        private void start(String container) throws IOException, InterruptedException {
+            execute(List.of("docker", "start", container));
+        }
+
+        private void pause(String container) throws IOException, InterruptedException {
+            execute(List.of("docker", "pause", container));
+        }
+
+        private void unpause(String container) throws IOException, InterruptedException {
+            execute(List.of("docker", "unpause", container));
+        }
+
+        private void disconnect(String container) throws IOException, InterruptedException {
+            String address = execute(List.of("docker", "inspect", "--format",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                container)).trim();
+            if (address.isEmpty()) {
+                throw new IOException("No network IPv4 address found for " + container);
+            }
+            disconnectedAddresses.put(container, address);
+            execute(List.of("docker", "network", "disconnect", network(), container));
+        }
+
+        private void connect(String container) throws IOException, InterruptedException {
+            String address = disconnectedAddresses.get(container);
+            String alias = aliasesByContainer.get(container);
+            if (address == null || alias == null) {
+                throw new IllegalStateException(
+                    "Missing saved network endpoint for " + container);
+            }
+            execute(dockerNetworkConnectCommand(network(), container, address, alias));
+            disconnectedAddresses.remove(container, address);
+        }
+
+        private void setNetem(String container, String... rule)
+            throws IOException, InterruptedException {
+            List<String> command = new ArrayList<>(List.of(
+                "docker", "exec", container, "tc", "qdisc", "replace",
+                "dev", "eth0", "root", "netem"));
+            Collections.addAll(command, rule);
+            execute(command);
+        }
+
+        private void clearNetem(String container) throws IOException, InterruptedException {
+            execute(List.of("docker", "exec", container, "tc", "qdisc", "del",
+                "dev", "eth0", "root"));
+        }
+
+        private void restartAll() throws IOException, InterruptedException {
+            execute(append(compose, "restart", "n1", "n2", "n3"));
+        }
+
+        private String network() throws IOException, InterruptedException {
+            if (network == null) {
+                String container = container("n1");
+                String discovered = execute(List.of("docker", "inspect", "--format",
+                    "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}",
+                    container)).trim();
+                if (discovered.isEmpty()) throw new IllegalStateException("No Compose network found");
+                network = discovered;
+            }
+            return network;
+        }
+
+        private String execute(List<String> command) throws IOException, InterruptedException {
+            Process process = new ProcessBuilder(command).directory(root.toFile())
+                .redirectErrorStream(true).start();
+            var outputFuture = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    ByteArrayOutputStream output = new ByteArrayOutputStream();
+                    process.getInputStream().transferTo(output);
+                    return output.toString(StandardCharsets.UTF_8);
+                } catch (IOException error) {
+                    throw new java.util.concurrent.CompletionException(error);
+                }
+            });
+            if (!process.waitFor(90, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new IOException("Docker command timed out: " + String.join(" ", command));
+            }
+            String output;
+            try {
+                output = outputFuture.get(10, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException error) {
+                throw new IOException("Could not read Docker command output", error.getCause());
+            } catch (java.util.concurrent.TimeoutException error) {
+                throw new IOException("Timed out collecting Docker command output", error);
+            }
+            if (process.exitValue() != 0) {
+                throw new IOException("Docker command failed (" + process.exitValue() + "): "
+                    + String.join(" ", command) + "\n" + output.trim());
+            }
+            return output;
+        }
+
+        private static List<String> append(List<String> prefix, String... tail) {
+            List<String> command = new ArrayList<>(prefix);
+            Collections.addAll(command, tail);
+            return command;
+        }
+    }
+
+}

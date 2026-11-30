@@ -7,7 +7,10 @@ services:
       RAFT_NODE_ID: n1
       RAFT_PORT: "7001"
       RAFT_DATA_DIR: /data
-      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+    networks:
+      default:
+        ipv4_address: 172.30.0.11
     ports:
       - "7001:7001"
     volumes:
@@ -22,7 +25,10 @@ services:
       RAFT_NODE_ID: n2
       RAFT_PORT: "7002"
       RAFT_DATA_DIR: /data
-      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+    networks:
+      default:
+        ipv4_address: 172.30.0.12
     ports:
       - "7002:7002"
     volumes:
@@ -37,7 +43,10 @@ services:
       RAFT_NODE_ID: n3
       RAFT_PORT: "7003"
       RAFT_DATA_DIR: /data
-      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+    networks:
+      default:
+        ipv4_address: 172.30.0.13
     ports:
       - "7003:7003"
     volumes:
@@ -48,3 +57,9 @@ volumes:
   raft-n1:
   raft-n2:
   raft-n3:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
