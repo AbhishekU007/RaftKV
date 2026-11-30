@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
@@ -31,6 +32,7 @@ public final class RaftNode {
     private final Transport transport;
     private final Storage storage;
     private final RandomSource random;
+    private final LogFreshnessPolicy logFreshnessPolicy;
 
     private Role role = Role.FOLLOWER;
     private long currentTerm;
@@ -58,12 +60,22 @@ public final class RaftNode {
     /** Creates an event-driven node that owns the supplied interfaces. */
     public RaftNode(String nodeId, Set<String> peers, Clock clock, Transport transport,
                     Storage storage, RandomSource random) {
+        this(nodeId, peers, clock, transport, storage, random,
+            RaftNode::candidateIsAtLeastAsUpToDate);
+    }
+
+    /** Allows deterministic tests to inject vote-freshness faults without global state. */
+    public RaftNode(String nodeId, Set<String> peers, Clock clock, Transport transport,
+                    Storage storage, RandomSource random,
+                    LogFreshnessPolicy logFreshnessPolicy) {
         this.nodeId = nodeId;
         this.peers = Collections.unmodifiableSet(new TreeSet<>(peers));
         this.clock = clock;
         this.transport = transport;
         this.storage = storage;
         this.random = random;
+        this.logFreshnessPolicy = Objects.requireNonNull(
+            logFreshnessPolicy, "logFreshnessPolicy");
         this.currentTerm = storage.term();
         this.votedFor = storage.votedFor();
         this.commitIndex = storage.snapshot().lastIncludedIndex();
@@ -612,7 +624,14 @@ public final class RaftNode {
     private boolean isUpToDate(long candidateIndex, long candidateTerm) {
         long localIndex = lastLogIndex();
         long localTerm = lastLogTerm();
-        return candidateTerm > localTerm || (candidateTerm == localTerm && candidateIndex >= localIndex);
+        return logFreshnessPolicy.candidateIsUpToDate(
+            candidateTerm, candidateIndex, localTerm, localIndex);
+    }
+
+    private static boolean candidateIsAtLeastAsUpToDate(
+        long candidateTerm, long candidateIndex, long localTerm, long localIndex) {
+        return candidateTerm > localTerm
+            || (candidateTerm == localTerm && candidateIndex >= localIndex);
     }
 
     private boolean hasRecentLeaderContact() {

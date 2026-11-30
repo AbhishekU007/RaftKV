@@ -17,7 +17,8 @@ final class Phase5bMutationTest {
         String configured = System.getProperty("raftkv.simulationMutation", "none");
         if ("all".equalsIgnoreCase(configured)) {
             for (SimulationMutation mutation : SimulationMutation.values()) {
-                if (mutation != SimulationMutation.NONE) {
+                if (mutation != SimulationMutation.NONE
+                    && mutation != SimulationMutation.VOTE_FRESHNESS_INDEX_ONLY) {
                     System.out.println("PHASE5B_START mutation=" + mutation.reportName());
                     try {
                         runMutation(mutation);

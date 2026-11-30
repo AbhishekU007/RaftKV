@@ -78,6 +78,12 @@
 - **Choice:** In a separate deterministic run, isolate the elected leader for 1.1-1.5 seconds, longer than the 150-300 ms election timeout. Submit one PUT, record its timeout as outcome-unknown, do not retry it, and wait for a majority-side leader before healing.
 - **Consequences:** The linearizability checker can omit this unresolved call, while post-heal committed-state inspection distinguishes an actually committed operation from a lost uncommitted proposal. Across 500 seeds all 500 writes were lost and all histories remained linearizable; evidence is in [the probe report](./results/phase5b-long-isolation-probe-500.md).
 
+## ADR-0014: Injected Vote Log-Freshness Policy
+
+- **Context:** The simulator must demonstrate that comparing candidate log freshness by index alone can violate Raft safety, without changing production defaults or reading mutation flags from global state inside `raft-core`.
+- **Choice:** Inject a small `LogFreshnessPolicy` at `RaftNode` construction. The normal constructor supplies the required last-term-then-index comparison; simulator mutation mode injects index-only comparison for PreVote and RequestVote.
+- **Consequences:** The core remains event-driven and deterministic. Across 500 mutated seeds, Leader Completeness fired in 13 seeds (first 103) and another invariant fired in 12; the correct default and seed-621/731 regressions pass. See [mutation evidence](./results/phase5b-vote-freshness-index-only-500.md).
+
 ## Mutation Test Results
 
 The consolidated mutation matrix, including Phase 5 checker classifications and observed

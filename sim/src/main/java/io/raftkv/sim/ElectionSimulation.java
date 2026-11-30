@@ -1,6 +1,7 @@
 package io.raftkv.sim;
 
 import io.raftkv.core.LogEntry;
+import io.raftkv.core.LogFreshnessPolicy;
 import io.raftkv.core.MessageTypes.RequestVote;
 import io.raftkv.core.RaftNode;
 import io.raftkv.core.SnapshotStateMachine;
@@ -327,8 +328,14 @@ public final class ElectionSimulation {
         SimulationStateMachine stateMachine =
             new SimulationStateMachine(id, appliedEntries.get(id));
         stateMachines.put(id, stateMachine);
-        return new RaftNode(id, peers, clock, transport, storage,
-            new SeededRandom(seed + id.hashCode())).attachStateMachine(stateMachine);
+        SeededRandom random = new SeededRandom(seed + id.hashCode());
+        LogFreshnessPolicy freshnessPolicy =
+            (candidateTerm, candidateIndex, localTerm, localIndex) ->
+                candidateIndex >= localIndex;
+        RaftNode node = mutation == SimulationMutation.VOTE_FRESHNESS_INDEX_ONLY
+            ? new RaftNode(id, peers, clock, transport, storage, random, freshnessPolicy)
+            : new RaftNode(id, peers, clock, transport, storage, random);
+        return node.attachStateMachine(stateMachine);
     }
 
     private void step(long elapsedMillis) {
@@ -402,6 +409,7 @@ public final class ElectionSimulation {
                 runCanaryCall(HistoryOperation.Type.GET, "mutation-read-before-apply",
                     null, null, null, null);
             }
+            case VOTE_FRESHNESS_INDEX_ONLY -> { }
         }
     }
 
@@ -1517,6 +1525,9 @@ public final class ElectionSimulation {
     public Map<String, RaftNode> nodes() { return Map.copyOf(nodes); }
     public List<String> eventLog() { return List.copyOf(eventLog); }
     public List<HistoryOperation> clientHistory() { return List.copyOf(clientHistory); }
+    public Set<String> invariantViolationNames() {
+        return Set.copyOf(invariantViolations);
+    }
     public long maximumCommitIndex() {
         return nodes.values().stream().mapToLong(RaftNode::commitIndex).max().orElse(0);
     }
