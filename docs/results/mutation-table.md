@@ -72,6 +72,16 @@ The mutation runs use
 The harness issues actual client calls with repeated request identities; it does not
 inject preconstructed histories.
 
+## Long Isolation, No-Retry Probe
+
+A separate 500-seed run isolated each current leader for 1.1-1.5 seconds, longer than
+the 150-300 ms election timeout. The original leader's PUT timed out and was not retried;
+all 500 seeds elected a different leader on the majority side before healing. The
+checker accepted all 500 histories with 0 violations. The unknown PUT was later committed
+in 0 seeds and lost in 500, as expected for an unreplicated entry without a retry.
+See [the report](./phase5b-long-isolation-probe-500.md) and
+[per-seed CSV](./phase5b-long-isolation-probe-500.csv).
+
 The 500-seed replay report contains 92,591 recorded operations and 2,009
 outcome-unknown calls, including the 1,500 isolated-leader write probes. The 5,000-seed
 report contains 917,047 recorded operations and 20,183 outcome-unknown calls, including
