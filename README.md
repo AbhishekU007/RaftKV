@@ -2,7 +2,7 @@
 
 **A fault-tolerant, linearizable key-value store built from scratch on the Raft consensus algorithm (Java 17), with a deterministic simulation test harness, a linearizability checker, chaos tests, and a live cluster dashboard.**
 
-> How to use this file: it is both the **spec you build against** and the **README you publish**. Everything marked `⟦TBD⟧` must be replaced with a number *you measured*. Never publish a target as a result. A README with honest, reproducible numbers beats one with impressive, unverifiable ones. Delete this box before publishing.
+> This file includes project requirements as well as published results. Replace result placeholders only with measured values; where a measurement has not been run, say **Not measured**. Never present a planning target as a result. See [BENCHMARKS.md](docs/BENCHMARKS.md) for methods, raw evidence, and limitations.
 
 ---
 
@@ -339,12 +339,21 @@ Report on a stated machine (CPU, RAM, disk type, OS, JVM flags), cluster on one 
 
 | | 3 nodes | 5 nodes |
 |---|---|---|
-| Write throughput (ops/s) | ⟦TBD⟧ | ⟦TBD⟧ |
-| Write p50 / p99 (ms) | ⟦TBD⟧ | ⟦TBD⟧ |
-| Linearizable read p50 / p99 (ms) | ⟦TBD⟧ | ⟦TBD⟧ |
-| Failover time p50 / p99 (ms) | ⟦TBD⟧ | ⟦TBD⟧ |
-| Invariant violations in ⟦N⟧ seeds | 0 | 0 |
-| Linearizability violations in ⟦N⟧ histories | 0 | 0 |
+| Write throughput (ops/s) | 390.984 median (64 clients, 95% PUT) | Not measured |
+| Write p50 / p99 (ms) | 64 clients: 164.831 / 212.243; 1 client: 202.423 / 217.953 | Not measured |
+| Linearizable read p50 / p99 (ms) | 1 client GET-only: 44.909 / 50.478; 64-client 80%-GET profile: 62.320 / 89.856 | Not measured |
+| Failover time p50 / p99 (ms) | 632.493 / 1796.449 (100 leader kills) | Not measured |
+| Invariant violations in 5,000 seeds | 0 / 5,000 | Not measured |
+| Linearizability violations in 5,000 simulation histories | 0 / 5,000 | Not measured |
+
+Load figures are medians across five runs after a discarded 30-second warm-up.
+The 64-client p50/p99 values are saturated closed-loop measurements; one-client
+GET/PUT latency and full min/median/max spreads are in
+[BENCHMARKS.md](docs/BENCHMARKS.md). Measurements used a single host with Docker
+limited to 2 CPUs and about 3.83 GiB; they are not a multi-host cluster result.
+The D: host disk is SSD/NVMe, but Docker Desktop's WSL2 virtualized storage
+means these results are not native Linux fsync measurements. Five-node numbers
+are explicitly not measured.
 
 ---
 

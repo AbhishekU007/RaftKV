@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T10:10:01.331139600Z",
+  "scenario" : "read-only",
+  "endpoints" : [ "127.0.0.1:17011", "127.0.0.1:17012", "127.0.0.1:17013" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.0171725,
+    "operations" : 225,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 44.9769,
+    "p95Millis" : 50.1794,
+    "p99Millis" : 50.7836
+  }, {
+    "seconds" : 10.0148452,
+    "operations" : 223,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 44.9709,
+    "p95Millis" : 50.1928,
+    "p99Millis" : 50.4444
+  }, {
+    "seconds" : 10.0093961,
+    "operations" : 232,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 44.8817,
+    "p95Millis" : 50.1384,
+    "p99Millis" : 50.4781
+  }, {
+    "seconds" : 10.0194289,
+    "operations" : 235,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 44.9092,
+    "p95Millis" : 50.0417,
+    "p99Millis" : 50.2456
+  }, {
+    "seconds" : 10.0245218,
+    "operations" : 244,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 44.7645,
+    "p95Millis" : 49.7125,
+    "p99Millis" : 50.6536
+  } ],
+  "summary" : {
+    "p99LatencyMs" : {
+      "spreadMaxMinusMin" : 0.5379999999999967,
+      "max" : 50.7836,
+      "min" : 50.2456,
+      "median" : 50.4781
+    },
+    "p50LatencyMs" : {
+      "spreadMaxMinusMin" : 0.21240000000000236,
+      "max" : 44.9769,
+      "min" : 44.7645,
+      "median" : 44.9092
+    },
+    "throughputOpsPerSecond" : {
+      "spreadMaxMinusMin" : 2.0733688949651388,
+      "max" : 24.340313170848706,
+      "min" : 22.266944275883567,
+      "median" : 23.17822151128578
+    },
+    "p95LatencyMs" : {
+      "spreadMaxMinusMin" : 0.4802999999999997,
+      "max" : 50.1928,
+      "min" : 49.7125,
+      "median" : 50.1384
+    }
+  }
+}

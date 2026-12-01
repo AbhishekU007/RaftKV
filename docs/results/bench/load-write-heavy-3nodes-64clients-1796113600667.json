@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T08:26:40.664277500Z",
+  "scenario" : "write-heavy",
+  "endpoints" : [ "127.0.0.1:17001", "127.0.0.1:17002", "127.0.0.1:17003" ],
+  "clients" : 64,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.1282979,
+    "operations" : 3960,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 165.1836,
+    "p95Millis" : 190.3258,
+    "p99Millis" : 196.2077
+  }, {
+    "seconds" : 10.1651673,
+    "operations" : 4031,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 164.831,
+    "p95Millis" : 181.335,
+    "p99Millis" : 187.31
+  }, {
+    "seconds" : 10.0295937,
+    "operations" : 3887,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 163.457,
+    "p95Millis" : 193.9098,
+    "p99Millis" : 297.427
+  }, {
+    "seconds" : 10.0847386,
+    "operations" : 4080,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 157.9636,
+    "p95Millis" : 180.444,
+    "p99Millis" : 214.0561
+  }, {
+    "seconds" : 10.0259552,
+    "operations" : 3905,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 165.0705,
+    "p95Millis" : 190.8765,
+    "p99Millis" : 212.2426
+  } ],
+  "summary" : {
+    "throughputOpsPerSecond" : {
+      "median" : 390.9837604598893,
+      "min" : 387.5530870208631,
+      "max" : 404.57171591933974,
+      "spreadMaxMinusMin" : 17.018628898476663
+    },
+    "p50LatencyMs" : {
+      "median" : 164.831,
+      "min" : 157.9636,
+      "max" : 165.1836,
+      "spreadMaxMinusMin" : 7.219999999999999
+    },
+    "p99LatencyMs" : {
+      "median" : 212.2426,
+      "min" : 187.31,
+      "max" : 297.427,
+      "spreadMaxMinusMin" : 110.11700000000002
+    },
+    "p95LatencyMs" : {
+      "median" : 190.3258,
+      "min" : 180.444,
+      "max" : 193.9098,
+      "spreadMaxMinusMin" : 13.465800000000002
+    }
+  }
+}

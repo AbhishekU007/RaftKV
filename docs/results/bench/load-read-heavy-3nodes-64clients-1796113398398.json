@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T08:23:18.395664100Z",
+  "scenario" : "read-heavy",
+  "endpoints" : [ "127.0.0.1:17001", "127.0.0.1:17002", "127.0.0.1:17003" ],
+  "clients" : 64,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.0364189,
+    "operations" : 10430,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 61.8132,
+    "p95Millis" : 81.1532,
+    "p99Millis" : 89.8558
+  }, {
+    "seconds" : 10.0115302,
+    "operations" : 10379,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 62.9804,
+    "p95Millis" : 79.8182,
+    "p99Millis" : 86.1179
+  }, {
+    "seconds" : 10.0244058,
+    "operations" : 10245,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 63.5021,
+    "p95Millis" : 80.3088,
+    "p99Millis" : 87.923
+  }, {
+    "seconds" : 10.0309166,
+    "operations" : 10149,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 62.3203,
+    "p95Millis" : 85.6688,
+    "p99Millis" : 94.5472
+  }, {
+    "seconds" : 10.0298324,
+    "operations" : 10401,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 61.6966,
+    "p95Millis" : 82.0342,
+    "p99Millis" : 90.0394
+  } ],
+  "summary" : {
+    "p95LatencyMs" : {
+      "median" : 81.1532,
+      "min" : 79.8182,
+      "max" : 85.6688,
+      "spreadMaxMinusMin" : 5.8506
+    },
+    "throughputOpsPerSecond" : {
+      "median" : 1036.704658794317,
+      "min" : 1011.7719451480637,
+      "max" : 1039.215292219419,
+      "spreadMaxMinusMin" : 27.443347071355447
+    },
+    "p50LatencyMs" : {
+      "median" : 62.3203,
+      "min" : 61.6966,
+      "max" : 63.5021,
+      "spreadMaxMinusMin" : 1.805500000000002
+    },
+    "p99LatencyMs" : {
+      "median" : 89.8558,
+      "min" : 86.1179,
+      "max" : 94.5472,
+      "spreadMaxMinusMin" : 8.429299999999998
+    }
+  }
+}

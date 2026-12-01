@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T08:19:56.684874200Z",
+  "scenario" : "mixed",
+  "endpoints" : [ "127.0.0.1:17001", "127.0.0.1:17002", "127.0.0.1:17003" ],
+  "clients" : 64,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.1034655,
+    "operations" : 6750,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 97.7772,
+    "p95Millis" : 117.458,
+    "p99Millis" : 125.599
+  }, {
+    "seconds" : 10.0458702,
+    "operations" : 6798,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 95.7561,
+    "p95Millis" : 118.2943,
+    "p99Millis" : 124.1577
+  }, {
+    "seconds" : 10.0609702,
+    "operations" : 6595,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 99.4462,
+    "p95Millis" : 120.6703,
+    "p99Millis" : 131.0907
+  }, {
+    "seconds" : 10.0331,
+    "operations" : 6683,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 96.9036,
+    "p95Millis" : 120.0415,
+    "p99Millis" : 136.2828
+  }, {
+    "seconds" : 10.077622,
+    "operations" : 6457,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 99.7326,
+    "p95Millis" : 129.3131,
+    "p99Millis" : 145.2348
+  } ],
+  "summary" : {
+    "p95LatencyMs" : {
+      "median" : 120.0415,
+      "min" : 117.458,
+      "max" : 129.3131,
+      "spreadMaxMinusMin" : 11.855099999999993
+    },
+    "throughputOpsPerSecond" : {
+      "median" : 666.0952248058926,
+      "min" : 640.7265523553076,
+      "max" : 676.6959819966617,
+      "spreadMaxMinusMin" : 35.969429641354054
+    },
+    "p50LatencyMs" : {
+      "median" : 97.7772,
+      "min" : 95.7561,
+      "max" : 99.7326,
+      "spreadMaxMinusMin" : 3.9765000000000015
+    },
+    "p99LatencyMs" : {
+      "median" : 131.0907,
+      "min" : 124.1577,
+      "max" : 145.2348,
+      "spreadMaxMinusMin" : 21.0771
+    }
+  }
+}

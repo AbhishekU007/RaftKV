@@ -72,6 +72,30 @@
 - **Choice:** Simulator invariant checks map entries in `RaftNode.log()` using the durable WAL `logStartIndex`. The snapshot boundary is used only to describe compacted state, not as the retained-list offset until compaction advances the WAL start.
 - **Consequences:** Leader Completeness and Leader Append-Only checks remain correct during the durable-snapshot/pre-compaction state. Seed 731 is retained as a regression for this boundary case.
 
+## ADR-0017: Keep the Former Leader Stopped During the Local-Read Probe
+
+- **Context:** The first `local-read` chaos probe used `docker kill` against a container configured with `restart: unless-stopped`. Docker restarted the former leader before the majority-side write completed, allowing it to catch up and making the probe ineffective.
+- **Choice:** Use an explicit `docker stop` for this controlled probe. Docker does not automatically restart a manually stopped container; after the majority commits its newer value, the harness starts the stopped node while the majority remains paused.
+- **Consequences:** The restarted node's persisted state is stale when the local-read mutation serves the probe GET. The measured 5-minute run returned `before-failover` after `after-failover` had committed and the checker rejected the actual recorded witness. Random kill/restart nemesis behavior remains unchanged.
+
+## ADR-0018: Bound Linearizability Searches and Check the Decisive Mutation Witness
+
+- **Context:** Checking the entire 5-minute mutated workload exhausted the 256 MiB harness heap in `LinearizabilityChecker.Search.withResult`. The recorded history had 827 completed/unknown operations (829 total including two definite failures). A completed non-linearizable sub-history can demonstrate a violation, but excluding the random history must remain explicit.
+- **Choice:** Add configurable per-key operation, explored-state, and wall-clock limits to the checker (defaults: 4,096 operations per key, 5,000 states, 10 seconds). Exceeding any limit returns `INCONCLUSIVE`. The deterministic simulator supplies a 25,000-state limit with the same 10-second bound for its more concurrent histories; the chaos harness uses checker defaults. The `local-read` mutation run retains and records its full history but checks the deterministic three-operation failover/read witness; reports identify that exact scope. The unmutated path checks its complete recorded history and fails acceptance on `INCONCLUSIVE`.
+- **Consequences:** The prior 827-operation check exhausted the 256 MiB heap. Checker tests cover per-key operation, explored-state, and wall-clock exhaustion returning `INCONCLUSIVE`. The 5,000-state default was insufficient for one unmutated simulation history (seed 185, 314 operations, 23 key partitions); the bounded simulator-specific limit was raised and the 500-seed simulation now passes. The random 5-minute workload alone did not detect the local-read mutation; detection came from the deterministic three-operation witness. This distinction is stated in the [mutation results](./results/mutation-table.md) and [run report](./results/phase6-chaos-mutated-local-read.md).
+
+## ADR-0019: Keep Dashboard Telemetry Outside the Raft Core
+
+- **Context:** Phase 7 needs live Prometheus metrics, structured events, and fault controls without compromising `raft-core`'s single-threaded, I/O-free state machine.
+- **Choice:** Collect node and client metrics in the server host and expose Prometheus text, status/KV HTTP endpoints, and snapshot WebSockets beside the Raft RPC service. Keep the React dashboard as a separate Vite application. Require `--enable-admin` for all fault-control routes; it is disabled by default.
+- **Consequences:** The UI remains able to show each reachable node independently and marks unreachable nodes down. Dashboard latency quantiles are estimates from Prometheus histogram buckets, and leader uptime is measured since the page observed the current leader/term; neither is an exact benchmark sample.
+
+## ADR-0020: Isolate Benchmark Client Identity and Restore Failover Targets
+
+- **Context:** Reusing `(clientId, seq)` across separate load-runner processes conflicts with the persistent dedupe table. The first failover attempt also used one client attempt, so it repeatedly contacted the first follower and did not follow its leader hint; an exception before cleanup left the SIGKILLed leader stopped.
+- **Choice:** Give each load and failover invocation a UUID-scoped client ID. Allow the failover client to follow leader redirects and restart the killed container in a `finally` block before checking cluster recovery.
+- **Consequences:** Repeated load profiles no longer collide with retained dedupe state. The corrected 100-iteration failover run completed and measured time to first successful write; see the [benchmark results](./BENCHMARKS.md) and raw report under `docs/results/bench/`.
+
 ## Mutation Test Results
 
 The consolidated mutation matrix, including Phase 5 checker classifications and observed

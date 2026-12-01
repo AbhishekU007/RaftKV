@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T10:13:23.426256Z",
+  "scenario" : "write-only",
+  "endpoints" : [ "127.0.0.1:17011", "127.0.0.1:17012", "127.0.0.1:17013" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.2011695,
+    "operations" : 50,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.4177,
+    "p95Millis" : 215.3426,
+    "p99Millis" : 233.2349
+  }, {
+    "seconds" : 10.0121782,
+    "operations" : 53,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.8211,
+    "p95Millis" : 214.8826,
+    "p99Millis" : 224.432
+  }, {
+    "seconds" : 10.0018493,
+    "operations" : 49,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.9264,
+    "p95Millis" : 215.978,
+    "p99Millis" : 217.9533
+  }, {
+    "seconds" : 10.049227,
+    "operations" : 51,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.4228,
+    "p95Millis" : 214.0118,
+    "p99Millis" : 216.0934
+  }, {
+    "seconds" : 10.1610895,
+    "operations" : 54,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.4177,
+    "p95Millis" : 214.9353,
+    "p99Millis" : 216.1744
+  } ],
+  "summary" : {
+    "p50LatencyMs" : {
+      "median" : 202.4228,
+      "min" : 202.4177,
+      "max" : 202.9264,
+      "spreadMaxMinusMin" : 0.5087000000000046
+    },
+    "p99LatencyMs" : {
+      "median" : 217.9533,
+      "min" : 216.0934,
+      "max" : 233.2349,
+      "spreadMaxMinusMin" : 17.141500000000008
+    },
+    "p95LatencyMs" : {
+      "median" : 214.9353,
+      "min" : 214.0118,
+      "max" : 215.978,
+      "spreadMaxMinusMin" : 1.9662000000000148
+    },
+    "throughputOpsPerSecond" : {
+      "median" : 5.0750172127667135,
+      "min" : 4.89909401054463,
+      "max" : 5.31439074520503,
+      "spreadMaxMinusMin" : 0.41529673466039974
+    }
+  }
+}
