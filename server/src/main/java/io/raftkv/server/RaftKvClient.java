@@ -113,7 +113,8 @@ public final class RaftKvClient implements AutoCloseable {
                         outcomeUnknown = true;
                         unknownCause = ClientCallFailure.Category.TIMEOUT;
                         unknownDiagnostic = new ClientCallFailure.Diagnostic(
-                            "server.ClientResponse", "APPLICATION_TIMEOUT", "none");
+                            "server.ClientResponse", "APPLICATION_TIMEOUT", "none",
+                            "none", "none");
                     }
                     case NOT_LEADER -> {
                         if (!outcomeUnknown) definiteCause = ClientCallFailure.Category.NOT_LEADER;

@@ -11,6 +11,9 @@ import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -89,6 +92,58 @@ final class RaftKvClientOutcomeTest {
     }
 
     @Test
+    void serverStoppedBeforeCallIsDefinitelyNotDelivered() throws Exception {
+        Server server = ServerBuilder.forPort(0)
+            .addService(new ClientGrpcService(ignored -> CompletableFuture.completedFuture(
+                response(ClientResponse.Status.OK))).bindable())
+            .build().start();
+        int port = server.getPort();
+        assertTrue(server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));
+
+        try (RaftKvClient client = new RaftKvClient(
+            Map.of("n1", "127.0.0.1:" + port), Duration.ofSeconds(1), 1)) {
+            ClientCallFailure failure = assertThrows(ClientCallFailure.class,
+                () -> client.put("client", 1, "key", "value"));
+
+            assertEquals(ClientCallFailure.Category.CONNECTION_REFUSED, failure.category());
+            assertFalse(failure.outcomeUnknown());
+        }
+    }
+
+    @Test
+    void serverStoppedAfterReceivingCallIsOutcomeUnknown() throws Exception {
+        CountDownLatch received = new CountDownLatch(1);
+        ServerServiceDefinition blockedService =
+            ServerServiceDefinition.builder("raftkv.ClientService")
+                .addMethod(ClientGrpcService.EXECUTE,
+                    ServerCalls.asyncUnaryCall((byte[] ignored,
+                                                io.grpc.stub.StreamObserver<byte[]> observer) ->
+                        received.countDown()))
+                .build();
+        Server server = ServerBuilder.forPort(0).addService(blockedService).build().start();
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var failureFuture = executor.submit(() -> {
+                try (RaftKvClient client = new RaftKvClient(
+                    Map.of("n1", "127.0.0.1:" + server.getPort()),
+                    Duration.ofSeconds(5), 1)) {
+                    return assertThrows(ClientCallFailure.class,
+                        () -> client.put("client", 1, "key", "value"));
+                }
+            });
+            assertTrue(received.await(3, TimeUnit.SECONDS));
+            assertTrue(server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));
+            ClientCallFailure failure = failureFuture.get(5, TimeUnit.SECONDS);
+
+            assertTrue(failure.outcomeUnknown());
+            assertEquals("CANCELLED", failure.diagnostic().grpcStatusCode());
+        } finally {
+            server.shutdownNow();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void genericUnavailableAfterServerReceivesRequestRemainsOutcomeUnknown() throws Exception {
         AtomicInteger received = new AtomicInteger();
         ServerServiceDefinition unavailableService =
@@ -114,6 +169,10 @@ final class RaftKvClientOutcomeTest {
             assertEquals("io.grpc.StatusRuntimeException",
                 failure.diagnostic().exceptionClass());
             assertEquals("UNAVAILABLE", failure.diagnostic().grpcStatusCode());
+            assertEquals("transport failed after request delivery",
+                failure.diagnostic().grpcStatusDescription());
+            assertTrue(failure.diagnostic().causeChain()
+                .contains("transport failed after request delivery"));
         } finally {
             server.shutdownNow();
         }

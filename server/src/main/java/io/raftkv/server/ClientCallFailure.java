@@ -6,11 +6,14 @@ public final class ClientCallFailure extends IllegalStateException {
     public enum Category { TIMEOUT, CONNECTION_REFUSED, NOT_LEADER, OTHER }
 
     public record Diagnostic(String exceptionClass, String grpcStatusCode,
-                              String rootCauseClass) {
+                             String grpcStatusDescription, String rootCauseClass,
+                             String causeChain) {
         public Diagnostic {
             exceptionClass = valueOrNone(exceptionClass);
             grpcStatusCode = valueOrNone(grpcStatusCode);
+            grpcStatusDescription = valueOrNone(grpcStatusDescription);
             rootCauseClass = valueOrNone(rootCauseClass);
+            causeChain = valueOrNone(causeChain);
         }
 
         public static Diagnostic from(Throwable error) {
@@ -18,17 +21,29 @@ public final class ClientCallFailure extends IllegalStateException {
         }
 
         public static Diagnostic from(Throwable error, String grpcStatusCode) {
-            if (error == null) return new Diagnostic("none", grpcStatusCode, "none");
+            if (error == null) {
+                return new Diagnostic("none", grpcStatusCode, "none", "none", "none");
+            }
             Throwable root = error;
             while (root.getCause() != null && root.getCause() != root) {
                 root = root.getCause();
             }
             String code = grpcStatusCode;
+            String description = null;
             if (code == null && error instanceof StatusRuntimeException statusError) {
                 code = statusError.getStatus().getCode().name();
             }
-            return new Diagnostic(error.getClass().getName(), code,
-                root.getClass().getName());
+            if (error instanceof StatusRuntimeException statusError) {
+                description = statusError.getStatus().getDescription();
+            }
+            String chain = java.util.stream.Stream.iterate(error,
+                    cause -> cause != null && cause.getCause() != cause,
+                    Throwable::getCause)
+                .map(cause -> cause.getClass().getName() + ": "
+                    + valueOrNone(cause.getMessage()))
+                .collect(java.util.stream.Collectors.joining(" <- "));
+            return new Diagnostic(error.getClass().getName(), code, description,
+                root.getClass().getName(), chain);
         }
 
         private static String valueOrNone(String value) {
