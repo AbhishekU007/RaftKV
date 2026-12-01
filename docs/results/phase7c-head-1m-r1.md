@@ -1,0 +1,49 @@
+# Phase 6 Chaos Run
+
+- Started: 2026-12-01T15:31:50.328182400Z
+- Requested duration: 1m
+- Mutation: none
+- Local-read mutation stale-read probe: not run
+- Actual chaos duration: 60092 ms
+- Seed: 90440306281302
+- Nodes: 3 (n1, n2, n3); concurrent clients: 4; keys: 8
+- Acknowledged writes: 59
+- Minimum acknowledged writes required: 30
+- Client operations: 178 total (102 completed, 75 unknown, 1 definitely failed)
+- Unknown outcomes: 75 (42.13% of attempted operations)
+- Unknown outcomes by cause:
+  - TIMEOUT: 0
+  - CONNECTION_REFUSED: 0
+  - NOT_LEADER: 0
+  - OTHER: 75
+- OTHER unknowns by exception class / gRPC status / root cause:
+  - io.grpc.StatusRuntimeException | UNAVAILABLE | root=io.grpc.StatusRuntimeException: 75 (ambiguous; could have applied)
+- Definitely failed operations by cause:
+  - TIMEOUT: 0
+  - CONNECTION_REFUSED: 0
+  - NOT_LEADER: 1
+  - OTHER: 0
+- Final post-heal reads: 8/8 passed
+- Acknowledged writes lost: 0 (history checker and post-heal reads)
+- Linearizability checker scope: the complete recorded history
+- Linearizability-checker inputs: 177 completed/unknown operations; definite failures were excluded because they were known not to apply.
+- Linearizability: LINEARIZABLE; histories submitted: 1; violations: 0; inconclusive: 0; partitions: 8; explored states: 177; limits: 4096 operations/key, 25000 states, 10 seconds
+- Nemesis events: 35 completed, 36 recorded (1 incomplete; required completed minimum: 6)
+- Nodes restarted: 24
+- Nemesis action counts:
+  - KILL_RESTART: 6
+  - PAUSE_RESUME: 6
+  - PARTITION_HEAL: 5
+  - LATENCY: 6
+  - PACKET_LOSS: 6
+  - RESTART_ALL: 6
+- Operation counts:
+  - CAS: 32
+  - GET: 77
+  - PUT: 69
+- Acceptance failures:
+  - none
+- Events recorded: 36 (35 completed, 1 incomplete)
+- Result: PASS
+- History CSV: [phase7c-head-1m-r1-history.csv](./phase7c-head-1m-r1-history.csv)
+- Nemesis CSV: [phase7c-head-1m-r1-events.csv](./phase7c-head-1m-r1-events.csv)

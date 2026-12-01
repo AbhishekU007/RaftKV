@@ -43,7 +43,8 @@ covers a partition that takes effect before the action throws. A later
 Windows-specific defect in the Docker network-inspection template caused the
 15-minute rerun's partition heal to fail: Windows argument processing removed
 the quotes around the Compose network name, so Docker's Go template parsed the
-name as a function. The template now uses a Go raw-string literal. The focused
+name as a function (`function "p7c15mfix_default" not defined`). The template
+now uses a Go raw-string literal. The focused
 template regression test and full `:chaos:test` suite passed (12 tests), and a
 real 15-minute workload completed 85 partition/heal events without an
 incomplete nemesis event. This does not diagnose the separate term-77 failure
@@ -82,11 +83,13 @@ operations divided by all recorded client operations.
 | `4a5a31b` | 5m r3 | unavailable | unavailable | FAIL; post-workload stable-leader check failed; no report was produced |
 | current code | 15m reconnect-fix | 372 | 1,130/2,395 (47.18%) | FAIL; checker INCONCLUSIVE at 25,000 states; write minimum missed (372/450) |
 | current code | 1h reconnect-fix | 1,122 | 5,151/9,493 (54.26%) | FAIL; checker INCONCLUSIVE at 25,000 states; write minimum missed (1,122/1,800) |
-| current code | 15m reconnect-fix | 372 | 1,130/2,395 (47.18%) | FAIL; checker INCONCLUSIVE at 25,000 states; write minimum missed (372/450) |
 
 The two completed HEAD 5-minute reports are [r1](./phase7c-head-5m-r1.md)
 and [r2](./phase7c-head-5m-r2.md). Individual 1-minute reports and CSVs are
 stored as `phase7c-bbe-*` and `phase7c-head-1m-*` in this directory.
+The baseline 5-minute reports and raw CSVs are also preserved as
+`phase7c-bbe-5m-r1` through `r3`. The HEAD 5-minute r3 trial has no report or
+CSV because the harness failed its final leader check before report generation.
 
 These observations show a substantial increase in unknown rate and fewer
 acknowledged writes in the two completed HEAD 5-minute trials, but do not

@@ -1,0 +1,51 @@
+# Phase 6 Chaos Run
+
+- Started: 2026-12-01T15:36:57.660743800Z
+- Requested duration: 5m
+- Mutation: none
+- Local-read mutation stale-read probe: not run
+- Actual chaos duration: 300065 ms
+- Seed: 90440306281302
+- Nodes: 3 (n1, n2, n3); concurrent clients: 4; keys: 8
+- Acknowledged writes: 121
+- Minimum acknowledged writes required: 150
+- Client operations: 811 total (295 completed, 435 unknown, 81 definitely failed)
+- Unknown outcomes: 435 (53.64% of attempted operations)
+- Unknown outcomes by cause:
+  - TIMEOUT: 5
+  - CONNECTION_REFUSED: 0
+  - NOT_LEADER: 0
+  - OTHER: 430
+- OTHER unknowns by exception class / gRPC status / root cause:
+  - io.grpc.StatusRuntimeException | UNAVAILABLE | root=io.grpc.StatusRuntimeException: 430 (ambiguous; could have applied)
+- Definitely failed operations by cause:
+  - TIMEOUT: 0
+  - CONNECTION_REFUSED: 16
+  - NOT_LEADER: 45
+  - OTHER: 20
+- Final post-heal reads: 8/8 passed
+- Acknowledged writes lost: not established (run failed acceptance) (history checker and post-heal reads)
+- Linearizability checker scope: the complete recorded history
+- Linearizability-checker inputs: 730 completed/unknown operations; definite failures were excluded because they were known not to apply.
+- Linearizability: INCONCLUSIVE; histories submitted: 1; violations: 0; inconclusive: 1; partitions: 8; explored states: 25000; limits: 4096 operations/key, 25000 states, 10 seconds
+- Nemesis events: 180 completed, 180 recorded (0 incomplete; required completed minimum: 200)
+- Nodes restarted: 120
+- Nemesis action counts:
+  - KILL_RESTART: 30
+  - PAUSE_RESUME: 30
+  - PARTITION_HEAL: 30
+  - LATENCY: 30
+  - PACKET_LOSS: 30
+  - RESTART_ALL: 30
+- Operation counts:
+  - CAS: 151
+  - GET: 342
+  - PUT: 318
+- Acceptance failures:
+  - history check was inconclusive within its time/state budget
+  - acknowledged writes 121 below minimum 150
+  - completed nemesis events 180 below minimum 200
+- Events recorded: 180 (180 completed, 0 incomplete)
+- Result: FAIL
+- History CSV: [phase7c-head-5m-r1-history.csv](./phase7c-head-5m-r1-history.csv)
+- Nemesis CSV: [phase7c-head-5m-r1-events.csv](./phase7c-head-5m-r1-events.csv)

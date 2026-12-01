@@ -1,0 +1,49 @@
+# Phase 6 Chaos Run
+
+- Started: 2026-12-01T15:33:06.845389500Z
+- Requested duration: 1m
+- Mutation: none
+- Local-read mutation stale-read probe: not run
+- Actual chaos duration: 60014 ms
+- Seed: 90440306281302
+- Nodes: 3 (n1, n2, n3); concurrent clients: 4; keys: 8
+- Acknowledged writes: 53
+- Minimum acknowledged writes required: 30
+- Client operations: 179 total (100 completed, 77 unknown, 2 definitely failed)
+- Unknown outcomes: 77 (43.02% of attempted operations)
+- Unknown outcomes by cause:
+  - TIMEOUT: 0
+  - CONNECTION_REFUSED: 0
+  - NOT_LEADER: 0
+  - OTHER: 77
+- OTHER unknowns by exception class / gRPC status / root cause:
+  - io.grpc.StatusRuntimeException | UNAVAILABLE | root=io.grpc.StatusRuntimeException: 77 (ambiguous; could have applied)
+- Definitely failed operations by cause:
+  - TIMEOUT: 0
+  - CONNECTION_REFUSED: 0
+  - NOT_LEADER: 2
+  - OTHER: 0
+- Final post-heal reads: 8/8 passed
+- Acknowledged writes lost: not established (run failed acceptance) (history checker and post-heal reads)
+- Linearizability checker scope: the complete recorded history
+- Linearizability-checker inputs: 177 completed/unknown operations; definite failures were excluded because they were known not to apply.
+- Linearizability: INCONCLUSIVE; histories submitted: 1; violations: 0; inconclusive: 1; partitions: 8; explored states: 25000; limits: 4096 operations/key, 25000 states, 10 seconds
+- Nemesis events: 35 completed, 36 recorded (1 incomplete; required completed minimum: 6)
+- Nodes restarted: 24
+- Nemesis action counts:
+  - KILL_RESTART: 6
+  - PAUSE_RESUME: 6
+  - PARTITION_HEAL: 5
+  - LATENCY: 6
+  - PACKET_LOSS: 6
+  - RESTART_ALL: 6
+- Operation counts:
+  - CAS: 32
+  - GET: 77
+  - PUT: 70
+- Acceptance failures:
+  - history check was inconclusive within its time/state budget
+- Events recorded: 36 (35 completed, 1 incomplete)
+- Result: FAIL
+- History CSV: [phase7c-head-1m-r2-history.csv](./phase7c-head-1m-r2-history.csv)
+- Nemesis CSV: [phase7c-head-1m-r2-events.csv](./phase7c-head-1m-r2-events.csv)
