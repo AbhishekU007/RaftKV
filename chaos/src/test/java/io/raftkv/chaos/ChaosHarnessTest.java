@@ -11,8 +11,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.EnumMap;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,12 +40,18 @@ final class ChaosHarnessTest {
             new String[] {"--duration", "30s"}).minimumEvents());
         assertEquals(6, ChaosHarness.Config.parse(
             new String[] {"--duration", "1m"}).minimumEvents());
-        assertEquals("phase6-chaos-1m", ChaosHarness.Config.parse(
+        assertEquals("phase7d-chaos-stress-1m", ChaosHarness.Config.parse(
             new String[] {"--duration", "1m"}).reportLabel());
         ChaosHarness.Config mutation = ChaosHarness.Config.parse(new String[] {
             "--duration", "5m", "--mutation", "local-read"});
         assertEquals("local-read", mutation.mutation());
-        assertEquals("phase6-chaos-mutated-local-read", mutation.reportLabel());
+        assertEquals("phase7d-chaos-mutated-local-read", mutation.reportLabel());
+        ChaosHarness.Config standard = ChaosHarness.Config.parse(new String[] {
+            "--duration", "15m", "--profile", "standard"});
+        assertEquals(ChaosHarness.Profile.STANDARD, standard.profile());
+        assertEquals(200, standard.minimumEvents());
+        assertEquals(450, standard.minimumAcknowledgedWrites());
+        assertEquals("phase7d-chaos-standard-15m", standard.reportLabel());
         assertEquals(200, ChaosHarness.Config.parse(
             new String[] {"--duration", "15m"}).minimumEvents());
         assertEquals(30, ChaosHarness.Config.parse(
@@ -63,6 +72,9 @@ final class ChaosHarnessTest {
         assertThrows(IllegalArgumentException.class, () ->
             ChaosHarness.Config.parse(new String[] {
                 "--duration", "30s", "--mutation", "unrecognized"}));
+        assertThrows(IllegalArgumentException.class, () ->
+            ChaosHarness.Config.parse(new String[] {
+                "--duration", "30s", "--profile", "random"}));
     }
 
     @Test
@@ -107,11 +119,50 @@ final class ChaosHarnessTest {
         Faults faults = new Faults();
         ChaosHarness.Nemesis nemesis = new ChaosHarness.Nemesis(faults,
             new ConcurrentLinkedQueue<>(), System.nanoTime(),
-            System.nanoTime() + Duration.ofSeconds(2).toNanos(), 1);
+            System.nanoTime() + Duration.ofSeconds(2).toNanos(), 1,
+            ChaosHarness.Profile.STRESS);
 
         assertThrows(IOException.class, () -> nemesis.partitionAndHeal("n1"));
         assertFalse(faults.disconnected);
         assertEquals(1, faults.connectCalls);
+    }
+
+    @Test
+    void standardRestartAllRestartsOnlyOneNodeAtATimeForTenSeconds() throws Exception {
+        Set<String> unavailable = new HashSet<>();
+        List<String> restartOrder = new ArrayList<>();
+        List<Long> delays = new ArrayList<>();
+        int[] maximumUnavailable = {0};
+        ChaosHarness.FaultActions faults = new ChaosHarness.FaultActions() {
+            @Override public String container(String node) { return node; }
+            @Override public void kill(String container) {
+                unavailable.add(container);
+                restartOrder.add(container);
+                maximumUnavailable[0] = Math.max(
+                    maximumUnavailable[0], unavailable.size());
+            }
+            @Override public void start(String container) { unavailable.remove(container); }
+            @Override public void pause(String container) {}
+            @Override public void unpause(String container) {}
+            @Override public void disconnect(String container) {}
+            @Override public void connect(String container) {}
+            @Override public void setNetem(String container, String... rule) {}
+            @Override public void clearNetem(String container) {}
+            @Override public void restartAll() {
+                throw new AssertionError("standard profile must not restart nodes together");
+            }
+        };
+        ChaosHarness.Nemesis nemesis = new ChaosHarness.Nemesis(faults,
+            new ConcurrentLinkedQueue<>(), System.nanoTime(),
+            System.nanoTime() + Duration.ofSeconds(2).toNanos(), 1,
+            ChaosHarness.Profile.STANDARD, delays::add);
+
+        nemesis.perform(ChaosHarness.FaultType.RESTART_ALL, "n1,n2,n3");
+
+        assertEquals(List.of("n1", "n2", "n3"), restartOrder);
+        assertEquals(1, maximumUnavailable[0]);
+        assertEquals(List.of(10_000L, 10_000L, 10_000L), delays);
+        assertTrue(unavailable.isEmpty());
     }
 
     @Test
@@ -141,6 +192,37 @@ final class ChaosHarnessTest {
         List<String> failures = ChaosHarness.acceptanceFailures(
             check, true, 20, 20, eventCounts, 6, 6);
         assertTrue(failures.contains("history is not linearizable"));
+    }
+
+    @Test
+    void postRunAddressAssertionRequiresAllConfiguredNodeIps() {
+        Map<String, String> configured = Map.of(
+            "n1", "172.30.0.11", "n2", "172.30.0.12", "n3", "172.30.0.13");
+
+        ChaosHarness.requireConfiguredNodeAddresses(configured);
+        assertThrows(IllegalStateException.class, () ->
+            ChaosHarness.requireConfiguredNodeAddresses(Map.of(
+                "n1", "172.30.0.11", "n2", "172.30.0.99", "n3", "172.30.0.13")));
+        assertThrows(IllegalStateException.class, () ->
+            ChaosHarness.requireConfiguredNodeAddresses(Map.of(
+                "n1", "172.30.0.11", "n2", "172.30.0.12")));
+    }
+
+    @Test
+    void requiresUniqueValuesForDistinctWorkloadWrites() {
+        HistoryOperation first = HistoryOperation.completed("first", "client", 1,
+            HistoryOperation.Type.PUT, "key", null, "unique", 0, 1,
+            HistoryOperation.Result.writeOk());
+        HistoryOperation retry = HistoryOperation.completed("retry", "client", 1,
+            HistoryOperation.Type.PUT, "key", null, "unique", 2, 3,
+            HistoryOperation.Result.writeOk());
+        HistoryOperation duplicate = HistoryOperation.completed("duplicate", "other", 1,
+            HistoryOperation.Type.CAS, "key", null, "unique", 4, 5,
+            HistoryOperation.Result.cas(true, "unique"));
+
+        ChaosHarness.requireUniqueWriteValues(List.of(first, retry));
+        assertThrows(IllegalStateException.class, () ->
+            ChaosHarness.requireUniqueWriteValues(List.of(first, duplicate)));
     }
 
     @Test

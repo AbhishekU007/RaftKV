@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Collection;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +38,8 @@ import java.util.concurrent.atomic.LongAdder;
 
 public final class ChaosHarness {
     private static final List<String> NODE_IDS = List.of("n1", "n2", "n3");
+    private static final Map<String, String> CONFIGURED_NODE_ADDRESSES = Map.of(
+        "n1", "172.30.0.11", "n2", "172.30.0.12", "n3", "172.30.0.13");
     private static final List<String> KEYS = List.of(
         "key-0", "key-1", "key-2", "key-3", "key-4", "key-5", "key-6", "key-7");
     private static final int CLIENT_COUNT = 4;
@@ -80,8 +83,8 @@ public final class ChaosHarness {
         long durationNanos = config.duration().toNanos();
 
         System.out.printf(
-            "CHAOS_START project=%s duration=%s mutation=%s clients=%d keys=%d seed=%d%n",
-            config.project(), config.durationText(), config.mutation(),
+            "CHAOS_START project=%s duration=%s mutation=%s profile=%s clients=%d keys=%d seed=%d%n",
+            config.project(), config.durationText(), config.mutation(), config.profile(),
             CLIENT_COUNT, KEYS.size(), config.seed());
 
         boolean localReadProbeDetected = false;
@@ -110,7 +113,7 @@ public final class ChaosHarness {
             }
 
             try (Nemesis nemesis = new Nemesis(docker, events, startNanos,
-                deadlineNanos, config.seed())) {
+                deadlineNanos, config.seed(), config.profile())) {
                 nemesis.start();
                 clientStart.countDown();
                 while (System.nanoTime() < deadlineNanos) {
@@ -136,6 +139,7 @@ public final class ChaosHarness {
             }
 
             awaitLeader(statusClients, Duration.ofSeconds(30));
+            docker.assertNodesAtConfiguredAddresses();
             recordFinalReads(client, history, operationCounts, startNanos,
                 failedOperations, unknownDetailsById, unknownByCause, failuresByCause,
                 finalReadsComplete, runId);
@@ -154,9 +158,11 @@ public final class ChaosHarness {
                 .filter(operation -> operation.id().startsWith("local-read-probe-"))
                 .toList()
             : historySnapshot;
-        LinearizabilityChecker.CheckResult check =
-            new LinearizabilityChecker().check(checkerInput,
+        requireUniqueWriteValues(checkerInput);
+        LinearizabilityChecker.TieredCheckResult tieredCheck =
+            new LinearizabilityChecker().checkTiered(checkerInput,
                 new LinearizabilityChecker.Limits(4096, 25_000, Duration.ofSeconds(10)));
+        LinearizabilityChecker.CheckResult check = tieredCheck.result();
         long recordedEventCount = eventSnapshot.size();
         Map<FaultType, Long> eventCounts = countEvents(eventSnapshot);
         long completedEventCount = eventCounts.values().stream()
@@ -184,7 +190,7 @@ public final class ChaosHarness {
             failedSnapshot, unknownCount, unknownPercent,
             snapshotCounts(unknownByCause), snapshotCounts(failuresByCause),
             unknownDetailsById,
-            restartedNodes, finalReadsComplete.get(), check, eventSnapshot, eventCounts,
+            restartedNodes, finalReadsComplete.get(), tieredCheck, eventSnapshot, eventCounts,
             historyPath.getFileName().toString(), eventsPath.getFileName().toString(),
             acceptanceFailures, localReadProbeDetected);
 
@@ -193,12 +199,12 @@ public final class ChaosHarness {
                 + "acknowledged_writes=%d unknown=%d unknown_pct=%.2f "
                 + "definite_failures=%d nemesis_events_completed=%d "
                 + "nemesis_events_recorded=%d nemesis_events_incomplete=%d "
-                + "nodes_restarted=%d histories_checked=1 violations=%d%n",
+                + "nodes_restarted=%d histories_checked=1 checker_tier=%s violations=%d%n",
             accepted ? "PASS" : "FAIL", elapsedMillis.get(), operationCount,
             acknowledgedWrites.sum(), unknownCount, unknownPercent, failedSnapshot.size(),
             completedEventCount,
             recordedEventCount, recordedEventCount - completedEventCount,
-            restartedNodes,
+            restartedNodes, tieredCheck.tier(),
             check.outcome() == LinearizabilityChecker.Outcome.NON_LINEARIZABLE ? 1 : 0);
         System.out.println("REPORT " + reportPath.toAbsolutePath());
         System.out.println("HISTORY " + historyPath.toAbsolutePath());
@@ -628,6 +634,29 @@ public final class ChaosHarness {
         return List.copyOf(failures);
     }
 
+    static void requireUniqueWriteValues(Collection<HistoryOperation> history) {
+        Map<String, String> requestByValue = new HashMap<>();
+        for (HistoryOperation operation : history) {
+            if (operation.type() != HistoryOperation.Type.PUT
+                && operation.type() != HistoryOperation.Type.CAS) {
+                continue;
+            }
+            String request = operation.clientId() + "\u0000" + operation.sequence();
+            String previous = requestByValue.putIfAbsent(operation.value(), request);
+            if (previous != null && !previous.equals(request)) {
+                throw new IllegalStateException("Write value is reused by distinct requests: "
+                    + operation.value());
+            }
+        }
+    }
+
+    static void requireConfiguredNodeAddresses(Map<String, String> actualAddresses) {
+        if (!CONFIGURED_NODE_ADDRESSES.equals(actualAddresses)) {
+            throw new IllegalStateException("Docker node addresses differ from configured peers; "
+                + "expected=" + CONFIGURED_NODE_ADDRESSES + ", actual=" + actualAddresses);
+        }
+    }
+
     private static void requireOk(ClientResponse response, String operation) {
         if (response.status() != ClientResponse.Status.OK) {
             throw new IllegalStateException(operation + " returned " + response.status());
@@ -738,12 +767,13 @@ public final class ChaosHarness {
                                     Map<ClientCallFailure.Category, Long> failuresByCause,
                                     Map<String, FailureDetail> unknownDetailsById,
                                     long restartedNodes, boolean finalReadsComplete,
-                                    LinearizabilityChecker.CheckResult check,
+                                    LinearizabilityChecker.TieredCheckResult tieredCheck,
                                     Collection<ChaosEvent> events,
                                     Map<FaultType, Long> eventCounts,
                                     String historyFile, String eventsFile,
                                     List<String> acceptanceFailures,
                                     boolean localReadProbeDetected) throws IOException {
+        LinearizabilityChecker.CheckResult check = tieredCheck.result();
         long completed = history.stream().filter(operation -> !operation.outcomeUnknown()).count();
         long unknown = unknownOutcomes;
         long definiteFailures = failedOperations.size();
@@ -751,9 +781,10 @@ public final class ChaosHarness {
         long completedEvents = eventCounts.values().stream().mapToLong(Long::longValue).sum();
         long incompleteEvents = events.size() - completedEvents;
         StringBuilder report = new StringBuilder();
-        report.append("# Phase 6 Chaos Run\n\n")
+        report.append("# RaftKV Chaos Run\n\n")
             .append("- Started: ").append(startedAt).append('\n')
             .append("- Requested duration: ").append(config.durationText()).append('\n')
+            .append("- Nemesis profile: ").append(config.profile()).append('\n')
             .append("- Mutation: ").append(config.mutation()).append('\n')
             .append("- Local-read mutation stale-read probe: ")
             .append(config.mutation().equals("local-read")
@@ -814,9 +845,16 @@ public final class ChaosHarness {
                     + "but excluded after isolating the mutation witness"
                 : "the complete recorded history")
             .append('\n')
+            .append("- Workload write values: unique across distinct requests (asserted)\n")
             .append("- Linearizability-checker inputs: ").append(check.operationCount())
-            .append(" completed/unknown operations; definite failures were excluded because they "
-                + "were known not to apply.\n")
+            .append(" operations in the deciding tier; original history size: ")
+            .append(tieredCheck.originalOperationCount())
+            .append("; unobserved unknown writes removed in tier 1: ")
+            .append(tieredCheck.removedUnknownWrites())
+            .append("; tier 1 result: ").append(tieredCheck.reducedOutcome())
+            .append(" after ").append(tieredCheck.reducedExploredStates())
+            .append(" states; deciding tier: ").append(tieredCheck.tier())
+            .append(". Definite failures were excluded because they were known not to apply.\n")
             .append("- Linearizability: ").append(check.outcome())
             .append("; histories submitted: 1; violations: ")
             .append(check.outcome() == LinearizabilityChecker.Outcome.NON_LINEARIZABLE ? 1 : 0)
@@ -902,13 +940,17 @@ public final class ChaosHarness {
         KILL_RESTART, PAUSE_RESUME, PARTITION_HEAL, LATENCY, PACKET_LOSS, RESTART_ALL
     }
 
+    enum Profile { STRESS, STANDARD }
+
     record Config(Duration duration, String durationText, String project,
-                  long seed, long minimumEvents, String reportLabel, String mutation) {
+                  long seed, long minimumEvents, String reportLabel, String mutation,
+                  Profile profile) {
         static Config parse(String[] args) {
             String durationValue = null;
             String project = "raftkv-chaos";
             String reportLabel = null;
             String mutation = "none";
+            Profile profile = Profile.STRESS;
             long seed = DEFAULT_SEED;
             Long requestedMinimum = null;
             for (int i = 0; i < args.length; i++) {
@@ -918,6 +960,8 @@ public final class ChaosHarness {
                     case "--report-label" -> reportLabel =
                         requireValue(args, ++i, "--report-label");
                     case "--mutation" -> mutation = requireValue(args, ++i, "--mutation");
+                    case "--profile" -> profile = parseProfile(
+                        requireValue(args, ++i, "--profile"));
                     case "--seed" -> seed = Long.parseLong(requireValue(args, ++i, "--seed"));
                     case "--min-events" -> requestedMinimum =
                         Long.parseLong(requireValue(args, ++i, "--min-events"));
@@ -939,8 +983,9 @@ public final class ChaosHarness {
             }
             if (reportLabel == null) {
                 reportLabel = mutation.equals("none")
-                    ? "phase6-chaos-" + safeLabel(durationValue)
-                    : "phase6-chaos-mutated-" + mutation;
+                    ? "phase7d-chaos-" + profile.name().toLowerCase(Locale.ROOT) + "-"
+                        + safeLabel(durationValue)
+                    : "phase7d-chaos-mutated-" + mutation;
             }
             if (!reportLabel.matches("[A-Za-z0-9][A-Za-z0-9_-]*")) {
                 throw new IllegalArgumentException("invalid report label: " + reportLabel);
@@ -952,7 +997,15 @@ public final class ChaosHarness {
                 throw new IllegalArgumentException("minimum event count must be positive");
             }
             return new Config(duration, durationValue, project, seed, minimumEvents,
-                reportLabel, mutation);
+                reportLabel, mutation, profile);
+        }
+
+        private static Profile parseProfile(String value) {
+            return switch (value) {
+                case "stress" -> Profile.STRESS;
+                case "standard" -> Profile.STANDARD;
+                default -> throw new IllegalArgumentException("unsupported profile: " + value);
+            };
         }
 
         long minimumAcknowledgedWrites() {
@@ -1020,6 +1073,11 @@ public final class ChaosHarness {
         void restartAll() throws Exception;
     }
 
+    @FunctionalInterface
+    interface FaultDelay {
+        void await(long millis) throws InterruptedException;
+    }
+
     static final class Nemesis implements AutoCloseable {
         private static final long MIN_FAULT_MILLIS = 250;
         private static final long FAULT_VARIANCE_MILLIS = 351;
@@ -1028,6 +1086,8 @@ public final class ChaosHarness {
         private final long startNanos;
         private final long deadlineNanos;
         private final Random random;
+        private final Profile profile;
+        private final FaultDelay faultDelay;
         private final AtomicBoolean running = new AtomicBoolean();
         private final Set<String> paused = ConcurrentHashMap.newKeySet();
         private final Set<String> killed = ConcurrentHashMap.newKeySet();
@@ -1040,12 +1100,20 @@ public final class ChaosHarness {
         private int cycleIndex;
 
         Nemesis(FaultActions docker, ConcurrentLinkedQueue<ChaosEvent> events,
-                long startNanos, long deadlineNanos, long seed) {
+                long startNanos, long deadlineNanos, long seed, Profile profile) {
+            this(docker, events, startNanos, deadlineNanos, seed, profile, Thread::sleep);
+        }
+
+        Nemesis(FaultActions docker, ConcurrentLinkedQueue<ChaosEvent> events,
+                long startNanos, long deadlineNanos, long seed, Profile profile,
+                FaultDelay faultDelay) {
             this.docker = docker;
             this.events = events;
             this.startNanos = startNanos;
             this.deadlineNanos = deadlineNanos;
             this.random = new Random(seed ^ 0x6a09e667f3bcc909L);
+            this.profile = profile;
+            this.faultDelay = faultDelay;
         }
 
         private void start() {
@@ -1064,7 +1132,9 @@ public final class ChaosHarness {
                     String target = type == FaultType.RESTART_ALL
                         ? "n1,n2,n3" : NODE_IDS.get(random.nextInt(NODE_IDS.size()));
                     perform(type, target);
-                    Thread.sleep(200 + random.nextInt(601));
+                    Thread.sleep(profile == Profile.STANDARD
+                        ? 10_000 + random.nextInt(10_001)
+                        : 200 + random.nextInt(601));
                 }
             } catch (InterruptedException interrupted) {
                 if (running.get()) failure.compareAndSet(null, interrupted);
@@ -1087,7 +1157,7 @@ public final class ChaosHarness {
             return cycle.get(cycleIndex++);
         }
 
-        private void perform(FaultType type, String target) throws InterruptedException {
+        void perform(FaultType type, String target) throws InterruptedException {
             long started = elapsed(startNanos);
             String result = "completed";
             try {
@@ -1097,7 +1167,7 @@ public final class ChaosHarness {
                     case PARTITION_HEAL -> partitionAndHeal(target);
                     case LATENCY -> impairAndHeal(target, "delay", "120ms", "30ms");
                     case PACKET_LOSS -> impairAndHeal(target, "loss", "8%");
-                    case RESTART_ALL -> docker.restartAll();
+                    case RESTART_ALL -> restartAll();
                 }
             } catch (InterruptedException interrupted) {
                 result = "interrupted";
@@ -1167,7 +1237,17 @@ public final class ChaosHarness {
         }
 
         private void faultDelay() throws InterruptedException {
-            Thread.sleep(MIN_FAULT_MILLIS + random.nextInt((int) FAULT_VARIANCE_MILLIS));
+            long delay = profile == Profile.STANDARD ? 10_000
+                : MIN_FAULT_MILLIS + random.nextInt((int) FAULT_VARIANCE_MILLIS);
+            faultDelay.await(delay);
+        }
+
+        private void restartAll() throws Exception {
+            if (profile == Profile.STANDARD) {
+                for (String node : NODE_IDS) killAndRestart(node);
+            } else {
+                docker.restartAll();
+            }
         }
 
         private void stop() throws InterruptedException {
@@ -1351,6 +1431,17 @@ public final class ChaosHarness {
                 network = discovered;
             }
             return network;
+        }
+
+        private void assertNodesAtConfiguredAddresses()
+            throws IOException, InterruptedException {
+            Map<String, String> actualAddresses = new LinkedHashMap<>();
+            for (String node : NODE_IDS) {
+                String address = execute(List.of("docker", "inspect", "--format",
+                    dockerInspectAddressTemplate(network()), container(node))).trim();
+                actualAddresses.put(node, address);
+            }
+            requireConfiguredNodeAddresses(actualAddresses);
         }
 
         private String execute(List<String> command) throws IOException, InterruptedException {

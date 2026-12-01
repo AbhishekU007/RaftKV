@@ -9,10 +9,12 @@ import java.util.Random;
 
 import static io.raftkv.checker.LinearizabilityChecker.Outcome;
 import static io.raftkv.checker.LinearizabilityChecker.Limits;
+import static io.raftkv.checker.LinearizabilityChecker.Tier;
 import static io.raftkv.checker.HistoryOperation.Result;
 import static io.raftkv.checker.HistoryOperation.Type;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class LinearizabilityCheckerTest {
@@ -124,9 +126,16 @@ final class LinearizabilityCheckerTest {
             assertTrue(checker.check(histories.get(i)).linearizable(),
                 "known-linearizable history " + (i + 1) + " was rejected: "
                     + histories.get(i));
-            assertTrue(checker.check(withRandomUnknownGets(histories.get(i), i + 17L))
-                    .linearizable(),
+            assertTrue(checker.checkTiered(histories.get(i), Limits.defaults())
+                    .result().linearizable(),
+                "tiered checker rejected known-linearizable history " + (i + 1));
+            List<HistoryOperation> unknownReads =
+                withRandomUnknownGets(histories.get(i), i + 17L);
+            assertTrue(checker.check(unknownReads).linearizable(),
                 "unknown GETs changed accepted history " + (i + 1));
+            assertTrue(checker.checkTiered(unknownReads, Limits.defaults())
+                    .result().linearizable(),
+                "tiered checker rejected accepted history with unknown GETs " + (i + 1));
         }
     }
 
@@ -183,9 +192,16 @@ final class LinearizabilityCheckerTest {
         for (int i = 0; i < histories.size(); i++) {
             assertFalse(checker.check(histories.get(i)).linearizable(),
                 "known-bad history " + (i + 1) + " was accepted: " + histories.get(i));
+            assertFalse(checker.checkTiered(histories.get(i), Limits.defaults())
+                    .result().linearizable(),
+                "tiered checker accepted known-bad history " + (i + 1));
             List<HistoryOperation> unknownReads =
                 withRandomUnknownGets(histories.get(i), i + 41L);
-            if (checker.check(unknownReads).linearizable()) {
+            boolean acceptedWithUnknownRead = checker.check(unknownReads).linearizable();
+            assertEquals(acceptedWithUnknownRead,
+                checker.checkTiered(unknownReads, Limits.defaults()).result().linearizable(),
+                "tiered result changed the verdict for history " + (i + 1));
+            if (acceptedWithUnknownRead) {
                 readWitnessesMadeUnknown++;
                 assertTrue(checker.check(histories.get(i).stream()
                     .filter(operation -> operation.type() != Type.GET).toList())
@@ -225,6 +241,61 @@ final class LinearizabilityCheckerTest {
         assertFalse(checker.check(h(
             put("done", "k", "written", 0, 1),
             get("later", "k", 2, 3, null))).linearizable());
+    }
+
+    @Test
+    void tieredCheckRemovesUnknownWriteWhoseValueWasNeverObserved() {
+        List<HistoryOperation> history = h(
+            unknownPut("unobserved", "k", "unique-value", 0, 4),
+            get("read-old", "k", 5, 6, null));
+
+        LinearizabilityChecker.TieredCheckResult result =
+            checker.checkTiered(history, Limits.defaults());
+
+        assertEquals(Tier.UNOBSERVED_UNKNOWN_WRITES_REMOVED, result.tier());
+        assertEquals(1, result.removedUnknownWrites());
+        assertEquals(Outcome.LINEARIZABLE, result.result().outcome());
+        assertEquals(Outcome.LINEARIZABLE, result.reducedOutcome());
+    }
+
+    @Test
+    void tieredCheckKeepsObservedUnknownWriteAndStillAcceptsHistory() {
+        List<HistoryOperation> history = h(
+            unknownPut("observed", "k", "unique-value", 0, 4),
+            get("read-new", "k", 5, 6, "unique-value"));
+
+        LinearizabilityChecker.TieredCheckResult result =
+            checker.checkTiered(history, Limits.defaults());
+
+        assertEquals(Tier.UNOBSERVED_UNKNOWN_WRITES_REMOVED, result.tier());
+        assertEquals(0, result.removedUnknownWrites());
+        assertTrue(result.result().linearizable());
+    }
+
+    @Test
+    void tieredCheckFallsBackToFullHistoryAndRejectsNonLinearizableHistory() {
+        List<HistoryOperation> history = h(
+            put("known-write", "k", "written", 0, 1),
+            unknownPut("unobserved", "k", "never-seen", 2, 4),
+            get("impossible-read", "k", 5, 6, null));
+
+        LinearizabilityChecker.TieredCheckResult result =
+            checker.checkTiered(history, Limits.defaults());
+
+        assertEquals(Tier.FULL_HISTORY, result.tier());
+        assertEquals(1, result.removedUnknownWrites());
+        assertEquals(Outcome.NON_LINEARIZABLE, result.reducedOutcome());
+        assertEquals(Outcome.NON_LINEARIZABLE, result.result().outcome());
+    }
+
+    @Test
+    void tieredReductionDoesNotHideMalformedOperationIds() {
+        List<HistoryOperation> history = h(
+            unknownPut("duplicate", "k", "unobserved", 0, 4),
+            get("duplicate", "k", 5, 6, null));
+
+        assertThrows(IllegalArgumentException.class, () ->
+            checker.checkTiered(history, Limits.defaults()));
     }
 
     @Test

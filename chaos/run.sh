@@ -6,6 +6,7 @@ PROJECT="${RAFTKV_CHAOS_PROJECT:-raftkv-chaos}"
 DURATION=""
 REPORT_LABEL=""
 MUTATION="none"
+PROFILE="stress"
 
 while (($#)); do
   case "$1" in
@@ -33,23 +34,35 @@ while (($#)); do
       MUTATION="$2"
       shift 2
       ;;
+    --profile)
+      if (($# < 2)); then
+        echo "missing value for --profile" >&2
+        exit 2
+      fi
+      PROFILE="$2"
+      shift 2
+      ;;
     *)
-      echo "usage: chaos/run.sh --duration <time> [--report-label label] [--mutation local-read]" >&2
+      echo "usage: chaos/run.sh --duration <time> [--profile stress|standard] [--report-label label] [--mutation local-read]" >&2
       exit 2
       ;;
   esac
 done
 
 if [[ -z "$DURATION" ]]; then
-  echo "usage: chaos/run.sh --duration <time> [--report-label label] [--mutation local-read]" >&2
+  echo "usage: chaos/run.sh --duration <time> [--profile stress|standard] [--report-label label] [--mutation local-read]" >&2
   exit 2
 fi
 if [[ "$MUTATION" != "none" && "$MUTATION" != "local-read" ]]; then
   echo "unsupported mutation: $MUTATION" >&2
   exit 2
 fi
+if [[ "$PROFILE" != "stress" && "$PROFILE" != "standard" ]]; then
+  echo "unsupported profile: $PROFILE" >&2
+  exit 2
+fi
 if [[ -n "$MUTATION" && "$MUTATION" != "none" && -z "$REPORT_LABEL" ]]; then
-  REPORT_LABEL="phase6-chaos-mutated-$MUTATION"
+  REPORT_LABEL="phase7d-chaos-mutated-$MUTATION"
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
@@ -102,7 +115,7 @@ timeout --foreground --signal=TERM --kill-after=15s 5m \
   "-Dorg.gradle.jvmargs=${GRADLE_CAP_OPTS[*]}"
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
-    JAVA_ARGS=(--duration "$DURATION" --project "$PROJECT")
+    JAVA_ARGS=(--duration "$DURATION" --project "$PROJECT" --profile "$PROFILE")
     JAVA_ARGS+=(--mutation "$MUTATION")
     if [[ -n "$REPORT_LABEL" ]]; then
       JAVA_ARGS+=(--report-label "$REPORT_LABEL")
@@ -110,7 +123,8 @@ case "$(uname -s)" in
     "$ROOT/chaos/build/install/chaos/bin/chaos.bat" "${JAVA_ARGS[@]}"
     ;;
   *)
-    JAVA_ARGS=(--duration "$DURATION" --project "$PROJECT" --mutation "$MUTATION")
+    JAVA_ARGS=(--duration "$DURATION" --project "$PROJECT" --mutation "$MUTATION"
+      --profile "$PROFILE")
     if [[ -n "$REPORT_LABEL" ]]; then
       JAVA_ARGS+=(--report-label "$REPORT_LABEL")
     fi

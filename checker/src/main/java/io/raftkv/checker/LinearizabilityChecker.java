@@ -17,6 +17,7 @@ import static io.raftkv.checker.HistoryOperation.Type;
 /** Memoized Wing-Gong/Lowe search specialized for independent KV registers. */
 public final class LinearizabilityChecker {
     public enum Outcome { LINEARIZABLE, NON_LINEARIZABLE, INCONCLUSIVE }
+    public enum Tier { UNOBSERVED_UNKNOWN_WRITES_REMOVED, FULL_HISTORY }
 
     public record Limits(int maxOperationsPerKey, long maxExploredStates, Duration timeLimit) {
         public Limits {
@@ -40,6 +41,14 @@ public final class LinearizabilityChecker {
         public boolean conclusive() { return outcome != Outcome.INCONCLUSIVE; }
     }
 
+    public record TieredCheckResult(
+        Tier tier,
+        CheckResult result,
+        int originalOperationCount,
+        int removedUnknownWrites,
+        Outcome reducedOutcome,
+        long reducedExploredStates) {}
+
     public CheckResult check(List<HistoryOperation> history) {
         return check(history, Limits.defaults());
     }
@@ -47,29 +56,12 @@ public final class LinearizabilityChecker {
     public CheckResult check(List<HistoryOperation> history, Limits limits) {
         Objects.requireNonNull(history, "history");
         Objects.requireNonNull(limits, "limits");
+        validateHistoryShape(history);
         long deadlineNanos = System.nanoTime() + limits.timeLimit().toNanos();
-        Set<String> ids = new HashSet<>();
         Map<String, List<HistoryOperation>> byKey = new TreeMap<>();
         for (HistoryOperation operation : history) {
-            Objects.requireNonNull(operation, "history operation");
-            if (!ids.add(operation.id())) {
-                throw new IllegalArgumentException("duplicate operation id: " + operation.id());
-            }
             if (operation.type() == Type.GET && operation.outcomeUnknown()) continue;
             byKey.computeIfAbsent(operation.key(), ignored -> new ArrayList<>()).add(operation);
-        }
-        Map<RequestIdentity, HistoryOperation> requestShapes = new HashMap<>();
-        for (HistoryOperation operation : history) {
-            if (operation.type() == Type.GET) continue;
-            RequestIdentity identity = RequestIdentity.of(operation);
-            HistoryOperation previous = requestShapes.putIfAbsent(identity, operation);
-            if (previous != null && (previous.type() != operation.type()
-                || !previous.key().equals(operation.key())
-                || !Objects.equals(previous.expected(), operation.expected())
-                || !Objects.equals(previous.value(), operation.value()))) {
-                throw new IllegalArgumentException(
-                    "request identity has inconsistent arguments: " + identity);
-            }
         }
 
         Search.SearchBudget budget =
@@ -92,6 +84,66 @@ public final class LinearizabilityChecker {
         }
         return new CheckResult(Outcome.LINEARIZABLE, history.size(), byKey.size(),
             budget.exploredStates);
+    }
+
+    public TieredCheckResult checkTiered(List<HistoryOperation> history, Limits limits) {
+        Objects.requireNonNull(history, "history");
+        Objects.requireNonNull(limits, "limits");
+        validateHistoryShape(history);
+        List<HistoryOperation> reduced = removeUnobservedUnknownWrites(history);
+        int removed = history.size() - reduced.size();
+        CheckResult reducedCheck = check(reduced, limits);
+        if (reducedCheck.linearizable()) {
+            return new TieredCheckResult(Tier.UNOBSERVED_UNKNOWN_WRITES_REMOVED,
+                reducedCheck, history.size(), removed, reducedCheck.outcome(),
+                reducedCheck.exploredStates());
+        }
+
+        CheckResult fullCheck = check(history, limits);
+        return new TieredCheckResult(Tier.FULL_HISTORY, fullCheck, history.size(),
+            removed, reducedCheck.outcome(), reducedCheck.exploredStates());
+    }
+
+    private static void validateHistoryShape(List<HistoryOperation> history) {
+        Set<String> ids = new HashSet<>();
+        Map<RequestIdentity, HistoryOperation> requestShapes = new HashMap<>();
+        for (HistoryOperation operation : history) {
+            Objects.requireNonNull(operation, "history operation");
+            if (!ids.add(operation.id())) {
+                throw new IllegalArgumentException("duplicate operation id: " + operation.id());
+            }
+            if (operation.type() == Type.GET) continue;
+            RequestIdentity identity = RequestIdentity.of(operation);
+            HistoryOperation previous = requestShapes.putIfAbsent(identity, operation);
+            if (previous != null && (previous.type() != operation.type()
+                || !previous.key().equals(operation.key())
+                || !Objects.equals(previous.expected(), operation.expected())
+                || !Objects.equals(previous.value(), operation.value()))) {
+                throw new IllegalArgumentException(
+                    "request identity has inconsistent arguments: " + identity);
+            }
+        }
+    }
+
+    private static List<HistoryOperation> removeUnobservedUnknownWrites(
+        List<HistoryOperation> history) {
+        Map<String, Set<String>> observedValuesByKey = new HashMap<>();
+        for (HistoryOperation operation : history) {
+            if (!operation.outcomeUnknown()
+                && (operation.type() == Type.GET || operation.type() == Type.CAS)
+                && operation.result().value() != null) {
+                observedValuesByKey.computeIfAbsent(operation.key(), ignored -> new HashSet<>())
+                    .add(operation.result().value());
+            }
+        }
+        return history.stream().filter(operation -> {
+            if (!operation.outcomeUnknown()
+                || (operation.type() != Type.PUT && operation.type() != Type.CAS)) {
+                return true;
+            }
+            return observedValuesByKey.getOrDefault(operation.key(), Set.of())
+                .contains(operation.value());
+        }).toList();
     }
 
     private static final class Search {
