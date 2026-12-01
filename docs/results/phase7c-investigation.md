@@ -5,10 +5,10 @@ work was started.
 
 ## Git and cluster recovery
 
-The prior Phase 7b check recorded 9 local-only and 5 remote-only commits.
-The current checked refs report 15 local-only and 5 remote-only commits. No
-push, pull, merge, rebase, or fetch was performed in this continuation; the
-remote-only commit metadata is listed below.
+The prior Phase 7b check recorded 5 remote-only commits. The current checked
+refs still contain the same five remote-only commits listed below. No push,
+pull, merge, rebase, or fetch was performed in this continuation; the local
+branch was not integrated with the remote branch.
 
 The five remote-only commits (author: Abhishek Upadhyay) are:
 
