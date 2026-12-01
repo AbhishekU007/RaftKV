@@ -670,7 +670,8 @@ public final class ChaosHarness {
         try (var writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
             writer.write("id,client_id,sequence,op,key,expected,value,invoke_ms,return_ms,"
                 + "timeout_observed_ms,outcome,value_result,cas_success,failure_cause,"
-                + "exception_class,grpc_status,root_cause_class");
+                + "exception_class,grpc_status,grpc_status_description,root_cause_class,"
+                + "cause_chain");
             writer.newLine();
             for (HistoryOperation operation : history) {
                 HistoryOperation.Result result = operation.result();
@@ -695,7 +696,13 @@ public final class ChaosHarness {
                             FailureDetail.other()).diagnostic().grpcStatusCode() : "",
                     operation.outcomeUnknown()
                         ? unknownDetailsById.getOrDefault(operation.id(),
-                            FailureDetail.other()).diagnostic().rootCauseClass() : ""));
+                            FailureDetail.other()).diagnostic().grpcStatusDescription() : "",
+                    operation.outcomeUnknown()
+                        ? unknownDetailsById.getOrDefault(operation.id(),
+                            FailureDetail.other()).diagnostic().rootCauseClass() : "",
+                    operation.outcomeUnknown()
+                        ? unknownDetailsById.getOrDefault(operation.id(),
+                            FailureDetail.other()).diagnostic().causeChain() : ""));
             }
             for (FailedOperation failure : failures) {
                 writeCsvRow(writer, List.of(
@@ -703,7 +710,7 @@ public final class ChaosHarness {
                     failure.type().name(), failure.key(), nullToEmpty(failure.expected()),
                     nullToEmpty(failure.value()), Long.toString(failure.invokeTime()),
                     Long.toString(failure.failedAt()), "", "failed", "", "",
-                    failure.category().name(), "", "", ""));
+                    failure.category().name(), "", "", "", "", ""));
             }
         }
     }
@@ -776,11 +783,12 @@ public final class ChaosHarness {
             .forEach(detail -> {
                 ClientCallFailure.Diagnostic diagnostic = detail.diagnostic();
                 String label = diagnostic.exceptionClass() + " | "
-                    + diagnostic.grpcStatusCode() + " | root="
-                    + diagnostic.rootCauseClass();
+                    + diagnostic.grpcStatusCode() + " | description="
+                    + diagnostic.grpcStatusDescription() + " | root="
+                    + diagnostic.rootCauseClass() + " | causes=" + diagnostic.causeChain();
                 otherUnknownDiagnostics.merge(label, 1L, Long::sum);
             });
-        report.append("- OTHER unknowns by exception class / gRPC status / root cause:\n");
+        report.append("- OTHER unknowns by exception class / gRPC status description / cause chain:\n");
         if (otherUnknownDiagnostics.isEmpty()) {
             report.append("  - none\n");
         } else {
@@ -976,6 +984,11 @@ public final class ChaosHarness {
             "--alias", alias, network, container);
     }
 
+    static String dockerInspectAddressTemplate(String network) {
+        return "{{with index .NetworkSettings.Networks `" + network
+            + "`}}{{.IPAddress}}{{end}}";
+    }
+
     private static final class StatusClients implements AutoCloseable {
         private final Map<String, RaftKvClient> clients = new LinkedHashMap<>();
 
@@ -994,10 +1007,23 @@ public final class ChaosHarness {
         }
     }
 
-    private static final class Nemesis implements AutoCloseable {
+    interface FaultActions {
+        String container(String node) throws Exception;
+        void kill(String container) throws Exception;
+        void start(String container) throws Exception;
+        void pause(String container) throws Exception;
+        void unpause(String container) throws Exception;
+        void disconnect(String container) throws Exception;
+        void connect(String container) throws Exception;
+        void setNetem(String container, String... rule) throws Exception;
+        void clearNetem(String container) throws Exception;
+        void restartAll() throws Exception;
+    }
+
+    static final class Nemesis implements AutoCloseable {
         private static final long MIN_FAULT_MILLIS = 250;
         private static final long FAULT_VARIANCE_MILLIS = 351;
-        private final DockerControl docker;
+        private final FaultActions docker;
         private final ConcurrentLinkedQueue<ChaosEvent> events;
         private final long startNanos;
         private final long deadlineNanos;
@@ -1013,8 +1039,8 @@ public final class ChaosHarness {
         private List<FaultType> cycle;
         private int cycleIndex;
 
-        private Nemesis(DockerControl docker, ConcurrentLinkedQueue<ChaosEvent> events,
-                        long startNanos, long deadlineNanos, long seed) {
+        Nemesis(FaultActions docker, ConcurrentLinkedQueue<ChaosEvent> events,
+                long startNanos, long deadlineNanos, long seed) {
             this.docker = docker;
             this.events = events;
             this.startNanos = startNanos;
@@ -1084,47 +1110,59 @@ public final class ChaosHarness {
             }
         }
 
-        private void killAndRestart(String node) throws Exception {
+        void killAndRestart(String node) throws Exception {
             String container = docker.container(node);
-            docker.kill(container);
             killed.add(container);
             try {
+                docker.kill(container);
                 faultDelay();
             } finally {
-                if (killed.remove(container)) docker.start(container);
+                if (killed.contains(container)) {
+                    docker.start(container);
+                    killed.remove(container);
+                }
             }
         }
 
-        private void pauseAndResume(String node) throws Exception {
+        void pauseAndResume(String node) throws Exception {
             String container = docker.container(node);
-            docker.pause(container);
             paused.add(container);
             try {
+                docker.pause(container);
                 faultDelay();
             } finally {
-                if (paused.remove(container)) docker.unpause(container);
+                if (paused.contains(container)) {
+                    docker.unpause(container);
+                    paused.remove(container);
+                }
             }
         }
 
-        private void partitionAndHeal(String node) throws Exception {
+        void partitionAndHeal(String node) throws Exception {
             String container = docker.container(node);
-            docker.disconnect(container);
             disconnected.add(container);
             try {
+                docker.disconnect(container);
                 faultDelay();
             } finally {
-                if (disconnected.remove(container)) docker.connect(container);
+                if (disconnected.contains(container)) {
+                    docker.connect(container);
+                    disconnected.remove(container);
+                }
             }
         }
 
-        private void impairAndHeal(String node, String... impairment) throws Exception {
+        void impairAndHeal(String node, String... impairment) throws Exception {
             String container = docker.container(node);
-            docker.setNetem(container, impairment);
             impaired.add(container);
             try {
+                docker.setNetem(container, impairment);
                 faultDelay();
             } finally {
-                if (impaired.remove(container)) docker.clearNetem(container);
+                if (impaired.contains(container)) {
+                    docker.clearNetem(container);
+                    impaired.remove(container);
+                }
             }
         }
 
@@ -1147,7 +1185,7 @@ public final class ChaosHarness {
             if (error != null) throw new IllegalStateException("nemesis worker failed", error);
         }
 
-        private void restoreAll() {
+        void restoreAll() {
             for (String container : Set.copyOf(paused)) {
                 try {
                     docker.unpause(container);
@@ -1188,7 +1226,7 @@ public final class ChaosHarness {
         }
     }
 
-    private static final class DockerControl {
+    private static final class DockerControl implements FaultActions {
         private final Path root;
         private final List<String> compose;
         private final Map<String, String> containers = new ConcurrentHashMap<>();
@@ -1203,7 +1241,8 @@ public final class ChaosHarness {
                 "-f", "chaos/docker-compose.override.yml");
         }
 
-        private String container(String node) throws IOException, InterruptedException {
+        @Override
+        public String container(String node) throws IOException, InterruptedException {
             return containers.computeIfAbsent(node, ignored -> {
                 try {
                     String id = execute(append(compose, "ps", "-q", node)).trim();
@@ -1216,7 +1255,8 @@ public final class ChaosHarness {
             });
         }
 
-        private void kill(String container) throws IOException, InterruptedException {
+        @Override
+        public void kill(String container) throws IOException, InterruptedException {
             execute(List.of("docker", "kill", "--signal=KILL", container));
         }
 
@@ -1224,19 +1264,31 @@ public final class ChaosHarness {
             execute(List.of("docker", "stop", container));
         }
 
-        private void start(String container) throws IOException, InterruptedException {
-            execute(List.of("docker", "start", container));
+        @Override
+        public void start(String container) throws IOException, InterruptedException {
+            String running = execute(List.of("docker", "inspect", "--format",
+                "{{.State.Running}}", container)).trim();
+            if (!Boolean.parseBoolean(running)) {
+                execute(List.of("docker", "start", container));
+            }
         }
 
-        private void pause(String container) throws IOException, InterruptedException {
+        @Override
+        public void pause(String container) throws IOException, InterruptedException {
             execute(List.of("docker", "pause", container));
         }
 
-        private void unpause(String container) throws IOException, InterruptedException {
-            execute(List.of("docker", "unpause", container));
+        @Override
+        public void unpause(String container) throws IOException, InterruptedException {
+            String paused = execute(List.of("docker", "inspect", "--format",
+                "{{.State.Paused}}", container)).trim();
+            if (Boolean.parseBoolean(paused)) {
+                execute(List.of("docker", "unpause", container));
+            }
         }
 
-        private void disconnect(String container) throws IOException, InterruptedException {
+        @Override
+        public void disconnect(String container) throws IOException, InterruptedException {
             String address = execute(List.of("docker", "inspect", "--format",
                 "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                 container)).trim();
@@ -1247,18 +1299,26 @@ public final class ChaosHarness {
             execute(List.of("docker", "network", "disconnect", network(), container));
         }
 
-        private void connect(String container) throws IOException, InterruptedException {
+        @Override
+        public void connect(String container) throws IOException, InterruptedException {
             String address = disconnectedAddresses.get(container);
             String alias = aliasesByContainer.get(container);
             if (address == null || alias == null) {
                 throw new IllegalStateException(
                     "Missing saved network endpoint for " + container);
             }
+            String currentAddress = execute(List.of("docker", "inspect", "--format",
+                dockerInspectAddressTemplate(network()), container)).trim();
+            if (address.equals(currentAddress)) {
+                disconnectedAddresses.remove(container, address);
+                return;
+            }
             execute(dockerNetworkConnectCommand(network(), container, address, alias));
             disconnectedAddresses.remove(container, address);
         }
 
-        private void setNetem(String container, String... rule)
+        @Override
+        public void setNetem(String container, String... rule)
             throws IOException, InterruptedException {
             List<String> command = new ArrayList<>(List.of(
                 "docker", "exec", container, "tc", "qdisc", "replace",
@@ -1267,12 +1327,17 @@ public final class ChaosHarness {
             execute(command);
         }
 
-        private void clearNetem(String container) throws IOException, InterruptedException {
+        @Override
+        public void clearNetem(String container) throws IOException, InterruptedException {
+            String qdiscs = execute(List.of(
+                "docker", "exec", container, "tc", "qdisc", "show", "dev", "eth0"));
+            if (!qdiscs.contains("qdisc netem")) return;
             execute(List.of("docker", "exec", container, "tc", "qdisc", "del",
                 "dev", "eth0", "root"));
         }
 
-        private void restartAll() throws IOException, InterruptedException {
+        @Override
+        public void restartAll() throws IOException, InterruptedException {
             execute(append(compose, "restart", "n1", "n2", "n3"));
         }
 

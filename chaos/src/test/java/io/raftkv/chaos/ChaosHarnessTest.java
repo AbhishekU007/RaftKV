@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,6 +71,47 @@ final class ChaosHarnessTest {
                 "--alias", "n1", "raftkv-chaos_default", "container-id"),
             ChaosHarness.dockerNetworkConnectCommand(
                 "raftkv-chaos_default", "container-id", "172.30.0.11", "n1"));
+    }
+
+    @Test
+    void inspectNetworkAddressUsesRawStringLiteralForWindowsProcessArguments() {
+        assertEquals("{{with index .NetworkSettings.Networks `raftkv-chaos_default`}}"
+                + "{{.IPAddress}}{{end}}",
+            ChaosHarness.dockerInspectAddressTemplate("raftkv-chaos_default"));
+    }
+
+    @Test
+    void healsPartitionWhenDisconnectAppliesThenThrows() {
+        class Faults implements ChaosHarness.FaultActions {
+            private boolean disconnected;
+            private int connectCalls;
+
+            @Override public String container(String node) { return "container-id"; }
+            @Override public void kill(String container) {}
+            @Override public void start(String container) {}
+            @Override public void pause(String container) {}
+            @Override public void unpause(String container) {}
+            @Override public void disconnect(String container) throws IOException {
+                disconnected = true;
+                throw new IOException("injected failure after disconnect");
+            }
+            @Override public void connect(String container) {
+                connectCalls++;
+                disconnected = false;
+            }
+            @Override public void setNetem(String container, String... rule) {}
+            @Override public void clearNetem(String container) {}
+            @Override public void restartAll() {}
+        }
+
+        Faults faults = new Faults();
+        ChaosHarness.Nemesis nemesis = new ChaosHarness.Nemesis(faults,
+            new ConcurrentLinkedQueue<>(), System.nanoTime(),
+            System.nanoTime() + Duration.ofSeconds(2).toNanos(), 1);
+
+        assertThrows(IOException.class, () -> nemesis.partitionAndHeal("n1"));
+        assertFalse(faults.disconnected);
+        assertEquals(1, faults.connectCalls);
     }
 
     @Test
@@ -159,17 +201,20 @@ final class ChaosHarnessTest {
                 io.raftkv.server.ClientCallFailure.Category.TIMEOUT,
                 new ClientCallFailure.Diagnostic(
                     "java.lang.IllegalStateException", "UNAVAILABLE",
-                    "java.lang.IllegalStateException"))));
+                    "injected", "java.lang.IllegalStateException",
+                    "java.lang.IllegalStateException: failure"))));
 
         List<String> rows = Files.readAllLines(historyPath);
         assertTrue(rows.get(0).endsWith(
-            "failure_cause,exception_class,grpc_status,root_cause_class"));
+            "failure_cause,exception_class,grpc_status,grpc_status_description,"
+                + "root_cause_class,cause_chain"));
         assertTrue(rows.get(1).contains("\"unknown\""));
         assertTrue(rows.get(1).contains(
             "\"TIMEOUT\",\"java.lang.IllegalStateException\",\"UNAVAILABLE\","
-                + "\"java.lang.IllegalStateException\""));
+                + "\"injected\",\"java.lang.IllegalStateException\","
+                + "\"java.lang.IllegalStateException: failure\""));
         assertTrue(rows.get(2).contains("\"failed\""));
-        assertTrue(rows.get(2).contains("\"NOT_LEADER\",\"\",\"\",\"\""));
+        assertTrue(rows.get(2).contains("\"NOT_LEADER\",\"\",\"\",\"\",\"\",\"\""));
     }
 
     private static Map<ChaosHarness.FaultType, Long> allEventTypes() {
