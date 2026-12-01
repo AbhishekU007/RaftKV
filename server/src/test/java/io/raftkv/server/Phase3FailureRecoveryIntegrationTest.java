@@ -111,6 +111,36 @@ final class Phase3FailureRecoveryIntegrationTest {
     }
 
     @Test
+    void writeAfterSnapshotUsesTheAbsoluteLogIndex(@TempDir Path tempDir) throws Exception {
+        try (InProcessRaftCluster cluster =
+                 new InProcessRaftCluster(tempDir, 3, Duration.ofSeconds(3));
+             RaftKvClient client = cluster.client()) {
+            cluster.startAll();
+            String clientId = "snapshot-index";
+            for (int sequence = 1; sequence <= 127; sequence++) {
+                assertEquals(ClientResponse.Status.OK,
+                    client.put(clientId, sequence, "snapshot-key", "value-" + sequence).status());
+            }
+
+            String leaderId = cluster.awaitLeader(Duration.ofSeconds(8));
+            try (RaftKvClient statusClient = cluster.clientFor(leaderId)) {
+                ClientResponse status = statusClient.status();
+                assertTrue(status.commitIndex() > status.logSize(),
+                    "the leader must have compacted its committed log prefix");
+            }
+
+            try (RaftKvClient singleAttemptClient = new RaftKvClient(
+                java.util.Map.of(leaderId, cluster.target(leaderId)),
+                Duration.ofSeconds(2), 1)) {
+                assertEquals(ClientResponse.Status.OK,
+                    singleAttemptClient.put(clientId, 128,
+                        "after-snapshot", "visible").status());
+            }
+            assertEquals("visible", client.get("after-snapshot").value());
+        }
+    }
+
+    @Test
     void restartingEveryNodeRecoversCommittedStateFromWal(@TempDir Path tempDir)
         throws Exception {
         try (InProcessRaftCluster cluster =

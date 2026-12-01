@@ -270,7 +270,7 @@ public final class RaftNodeHost implements AutoCloseable {
                 request.key(), request.expected(), request.value());
             default -> throw new IllegalArgumentException("Unsupported write operation");
         };
-        long index = node.log().size() + 1L;
+        long index = storage.lastLogIndex() + 1L;
         if (trace != null) {
             writeTraces.put(index, trace);
             trace.mark(nodeId, "proposed", Map.of("index", index));
