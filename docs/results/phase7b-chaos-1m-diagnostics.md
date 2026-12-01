@@ -1,0 +1,50 @@
+# Phase 6 Chaos Run
+
+- Started: 2026-12-01T11:04:00.249897200Z
+- Requested duration: 1m
+- Mutation: none
+- Local-read mutation stale-read probe: not run
+- Actual chaos duration: 60026 ms
+- Seed: 90440306281302
+- Nodes: 3 (n1, n2, n3); concurrent clients: 4; keys: 8
+- Acknowledged writes: 26
+- Minimum acknowledged writes required: 30
+- Client operations: 176 total (71 completed, 79 unknown, 26 definitely failed)
+- Unknown outcomes: 79 (44.89% of attempted operations)
+- Unknown outcomes by cause:
+  - TIMEOUT: 2
+  - CONNECTION_REFUSED: 0
+  - NOT_LEADER: 0
+  - OTHER: 77
+- OTHER unknowns by exception class / gRPC status / root cause:
+  - io.grpc.StatusRuntimeException | UNAVAILABLE | root=io.grpc.StatusRuntimeException: 77 (ambiguous; could have applied)
+- Definitely failed operations by cause:
+  - TIMEOUT: 0
+  - CONNECTION_REFUSED: 8
+  - NOT_LEADER: 16
+  - OTHER: 2
+- Final post-heal reads: 8/8 passed
+- Acknowledged writes lost: not established (run failed acceptance) (history checker and post-heal reads)
+- Linearizability checker scope: the complete recorded history
+- Linearizability-checker inputs: 150 completed/unknown operations; definite failures were excluded because they were known not to apply.
+- Linearizability: INCONCLUSIVE; histories submitted: 1; violations: 0; inconclusive: 1; partitions: 8; explored states: 5000; limits: 4096 operations/key, 5000 states, 10 seconds
+- Nemesis events: 36 completed, 37 recorded (1 incomplete; required completed minimum: 6)
+- Nodes restarted: 24
+- Nemesis action counts:
+  - KILL_RESTART: 6
+  - PAUSE_RESUME: 6
+  - PARTITION_HEAL: 6
+  - LATENCY: 6
+  - PACKET_LOSS: 6
+  - RESTART_ALL: 6
+- Operation counts:
+  - CAS: 32
+  - GET: 75
+  - PUT: 69
+- Acceptance failures:
+  - history check was inconclusive within its time/state budget
+  - acknowledged writes 26 below minimum 30
+- Events recorded: 37 (36 completed, 1 incomplete)
+- Result: FAIL
+- History CSV: [phase7b-chaos-1m-diagnostics-history.csv](./phase7b-chaos-1m-diagnostics-history.csv)
+- Nemesis CSV: [phase7b-chaos-1m-diagnostics-events.csv](./phase7b-chaos-1m-diagnostics-events.csv)

@@ -100,3 +100,11 @@
 
 The consolidated mutation matrix, including Phase 5 checker classifications and observed
 mutated/fixed runs, is maintained in [docs/results/mutation-table.md](./results/mutation-table.md).
+
+## Phase 7b Latency and Outcome Classification
+
+- **Evidence:** The single-request local gRPC trace showed PUT AppendEntries dispatched at 16.394 ms after receipt, follower acknowledgement at 35.242 ms, and reply at 36.018 ms. The GET ReadIndex AppendEntries were dispatched immediately as the round began; its follower acknowledgement was at 14.448 ms and reply at 15.176 ms.
+- **Decision:** Do not change Raft-core replication or ReadIndex timing based on the 50 ms heartbeat hypothesis. Both paths dispatch their request rounds directly; periodic heartbeat ticks are not gating these paths. Keep ambiguous generic gRPC transport failures (including `UNAVAILABLE`) as outcome-unknown; only failures with evidence of non-delivery and explicit application rejection responses are definite failures.
+- **Chaos checker budget:** Align the chaos run's bounded search with the simulator at 4,096 operations/key, 25,000 explored states, and 10 seconds. Keep `INCONCLUSIVE` a run failure; do not treat budget exhaustion as a pass.
+- **Repeat-run isolation:** Start each `chaos/run.sh` execution by removing only the named volumes for its selected Compose project. Reusing the prior project volumes let election state accumulate between runs and caused the retry to fail during initialization; clean state is required for comparable stage runs.
+- **Limits and outcomes:** The trace values are single in-process samples, not distributions. The clean 1m diagnostic run passed at 88/179 unknown (49.16%). The clean 15m run failed acceptance: 1,301/2,361 unknown (55.10%), only 305/450 minimum acknowledged writes, and the checker returned `INCONCLUSIVE` at its 25,000-state/10-second budget. See [Phase 7b evidence](./results/phase7b-investigation.md); no successful linearizability claim is made for the 15m history.
