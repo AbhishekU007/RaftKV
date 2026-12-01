@@ -3,6 +3,7 @@ package io.raftkv.server;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import io.raftkv.core.Clock;
+import io.raftkv.core.MessageTypes;
 import io.raftkv.core.RandomSource;
 import io.raftkv.core.RaftNode;
 import io.raftkv.statemachine.KvCommand;
@@ -24,6 +25,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Owns one Raft node and serializes every core event on a single event-loop thread. */
 public final class RaftNodeHost implements AutoCloseable {
@@ -38,6 +40,9 @@ public final class RaftNodeHost implements AutoCloseable {
     private final RaftMetrics metrics;
     private final List<PendingWrite> writes = new ArrayList<>();
     private final List<PendingRead> reads = new ArrayList<>();
+    private final Map<Long, ClientRequestTrace> writeTraces = new ConcurrentHashMap<>();
+    private final Map<Long, ClientRequestTrace> readTraces = new ConcurrentHashMap<>();
+    private final ThreadLocal<ClientRequestTrace> activeTrace = new ThreadLocal<>();
     private volatile RaftNode node;
     private volatile KvStateMachine stateMachine;
     private volatile NodeSnapshot snapshot;
@@ -100,7 +105,7 @@ public final class RaftNodeHost implements AutoCloseable {
                 current == null ? "STARTING" : current.role(), "transport_error",
                 Map.of("error", error.toString()));
         }, elapsedNanos -> metrics.observeNanos("raft_append_entries_latency_seconds",
-            Map.of("node_id", nodeId), elapsedNanos));
+            Map.of("node_id", nodeId), elapsedNanos), this::appendEntriesSent);
 
         CompletableFuture<Void> initialized = new CompletableFuture<>();
         owner.execute(() -> {
@@ -112,11 +117,14 @@ public final class RaftNodeHost implements AutoCloseable {
                 RandomSource random = bound -> ThreadLocalRandom.current().nextInt(bound);
                 node = new RaftNode(nodeId, peerTargets.keySet(), clock, transport, storage, random)
                     .attachStateMachine(stateMachine);
-                transport.setReceiver(received ->
-                    owner.execute(() -> {
-                        assertOwnerThread();
-                        if (!paused) node.onMessage(received.from(), received.message());
-                    }));
+                transport.setReceiver(received -> owner.execute(() -> {
+                    assertOwnerThread();
+                    if (!paused) {
+                        node.onMessage(received.from(), received.message());
+                        traceAppendEntriesReply(received.message());
+                        traceCommittedWrites();
+                    }
+                }));
                 owner.scheduleAtFixedRate(this::tick, 0, 10, TimeUnit.MILLISECONDS);
                 owner.scheduleAtFixedRate(this::completePending, 0, 5, TimeUnit.MILLISECONDS);
                 publishTelemetry();
@@ -140,7 +148,8 @@ public final class RaftNodeHost implements AutoCloseable {
 
     public synchronized void start(int port) throws IOException {
         if (server != null) throw new IllegalStateException("Raft node host already started");
-        ClientGrpcService clientService = new ClientGrpcService(this::handle);
+        ClientGrpcService clientService =
+            new ClientGrpcService(nodeId, this::handleWithTrace);
         server = ServerBuilder.forPort(port)
             .addService(transport.raftService())
             .addService(clientService.bindable())
@@ -149,6 +158,11 @@ public final class RaftNodeHost implements AutoCloseable {
     }
 
     public CompletableFuture<ClientResponse> handle(ClientRequest request) {
+        return handleWithTrace(request, null);
+    }
+
+    private CompletableFuture<ClientResponse> handleWithTrace(
+        ClientRequest request, ClientRequestTrace trace) {
         CompletableFuture<ClientResponse> response = new CompletableFuture<>();
         long started = System.nanoTime();
         response.whenComplete((result, error) -> {
@@ -166,7 +180,7 @@ public final class RaftNodeHost implements AutoCloseable {
             return response;
         }
         try {
-            owner.execute(() -> dispatch(request, response));
+            owner.execute(() -> dispatch(request, response, trace));
         } catch (java.util.concurrent.RejectedExecutionException closed) {
             response.complete(new ClientResponse(ClientResponse.Status.UNAVAILABLE,
                 nodeId, null, null, null, false, 0, 0, 0, 0));
@@ -212,7 +226,8 @@ public final class RaftNodeHost implements AutoCloseable {
         current.awaitTermination();
     }
 
-    private void dispatch(ClientRequest request, CompletableFuture<ClientResponse> response) {
+    private void dispatch(ClientRequest request, CompletableFuture<ClientResponse> response,
+                          ClientRequestTrace trace) {
         assertOwnerThread();
         if (paused) {
             response.complete(response(ClientResponse.Status.UNAVAILABLE, null, null, false));
@@ -223,7 +238,7 @@ public final class RaftNodeHost implements AutoCloseable {
             return;
         }
         if (request.operation() == ClientRequest.Operation.GET) {
-            beginRead(request, response);
+            beginRead(request, response, trace);
             return;
         }
         if (!validWrite(request)) {
@@ -256,15 +271,30 @@ public final class RaftNodeHost implements AutoCloseable {
             default -> throw new IllegalArgumentException("Unsupported write operation");
         };
         long index = node.log().size() + 1L;
-        if (!node.propose(command.encode())) {
+        if (trace != null) {
+            writeTraces.put(index, trace);
+            trace.mark(nodeId, "proposed", Map.of("index", index));
+        }
+        if (trace != null) activeTrace.set(trace);
+        boolean accepted;
+        try {
+            accepted = node.propose(command.encode());
+        } finally {
+            activeTrace.remove();
+        }
+        if (!accepted) {
+            writeTraces.remove(index);
             response.complete(response(ClientResponse.Status.UNAVAILABLE, null, null, false));
             return;
         }
+        if (trace != null) trace.mark(nodeId, "proposal_persisted", Map.of("index", index));
+        traceCommittedWrites();
         writes.add(new PendingWrite(request, index, response));
         scheduleTimeout(response);
     }
 
-    private void beginRead(ClientRequest request, CompletableFuture<ClientResponse> response) {
+    private void beginRead(ClientRequest request, CompletableFuture<ClientResponse> response,
+                           ClientRequestTrace trace) {
         if (request.key() == null) {
             response.complete(response(ClientResponse.Status.INVALID_ARGUMENT, null, null, false));
             return;
@@ -280,8 +310,16 @@ public final class RaftNodeHost implements AutoCloseable {
                 null, null, false));
             return;
         }
-        long readId = node.beginReadIndex();
-        reads.add(new PendingRead(readId, request.key(), response));
+        if (trace != null) activeTrace.set(trace);
+        long readId;
+        try {
+            readId = node.beginReadIndex();
+        } finally {
+            activeTrace.remove();
+        }
+        if (trace != null) trace.mark(nodeId, "read_index_started", Map.of("read_id", readId));
+        if (trace != null) readTraces.put(readId, trace);
+        reads.add(new PendingRead(readId, request.key(), response, trace));
         scheduleTimeout(response);
     }
 
@@ -289,11 +327,15 @@ public final class RaftNodeHost implements AutoCloseable {
         assertOwnerThread();
         if (node == null || paused) return;
         writes.removeIf(write -> {
-            if (write.response().isDone()) return true;
+            if (write.response().isDone()) {
+                writeTraces.remove(write.index());
+                return true;
+            }
             if (node.role() != RaftNode.Role.LEADER) {
                 write.response().complete(response(node.role() == RaftNode.Role.STOPPED
                     ? ClientResponse.Status.UNAVAILABLE : ClientResponse.Status.NOT_LEADER,
                     null, null, false));
+                writeTraces.remove(write.index());
                 return true;
             }
             if (node.commitIndex() < write.index()) return false;
@@ -305,28 +347,103 @@ public final class RaftNodeHost implements AutoCloseable {
             } else {
                 write.response().complete(writeResponse(write.request(), result));
             }
+            writeTraces.remove(write.index());
             return true;
         });
         reads.removeIf(read -> {
             if (read.response().isDone()) {
                 node.cancelReadIndex(read.readId());
+                readTraces.remove(read.readId());
                 return true;
             }
             if (node.role() != RaftNode.Role.LEADER) {
                 read.response().complete(response(node.role() == RaftNode.Role.STOPPED
                     ? ClientResponse.Status.UNAVAILABLE : ClientResponse.Status.NOT_LEADER,
                     null, null, false));
+                readTraces.remove(read.readId());
                 return true;
             }
             if (read.index() < 0) {
                 OptionalLong index = node.pollReadIndex(read.readId());
-                if (index.isPresent()) read.setIndex(index.getAsLong());
+                if (index.isPresent()) {
+                    read.setIndex(index.getAsLong());
+                    if (read.trace() != null) {
+                        read.trace().mark(nodeId, "read_index_confirmed",
+                            Map.of("read_index", index.getAsLong()));
+                    }
+                }
             }
             if (read.index() < 0 || node.lastApplied() < read.index()) return false;
+            if (read.trace() != null) {
+                read.trace().markOnce(nodeId, "applied", Long.toString(read.index()),
+                    Map.of("last_applied", node.lastApplied()));
+            }
             read.response().complete(response(ClientResponse.Status.OK,
                 stateMachine.get(read.key()), null, false));
+            readTraces.remove(read.readId());
             return true;
         });
+    }
+
+    private void appendEntriesSent(String peer, MessageTypes.AppendEntries message) {
+        ClientRequestTrace trace = null;
+        if (message.readContextId() != 0) {
+            trace = activeTrace.get();
+            if (trace == null) trace = readTraces.get(message.readContextId());
+        } else if (!message.entries().isEmpty()) {
+            long firstIndex = message.prevLogIndex() + 1;
+            long lastIndex = message.prevLogIndex() + message.entries().size();
+            for (Map.Entry<Long, ClientRequestTrace> entry : writeTraces.entrySet()) {
+                if (entry.getKey() >= firstIndex && entry.getKey() <= lastIndex) {
+                    trace = entry.getValue();
+                    break;
+                }
+            }
+        }
+        if (trace != null) {
+            trace.mark(nodeId, "append_entries_sent", Map.of(
+                "peer", peer,
+                "prev_index", message.prevLogIndex(),
+                "last_index", message.prevLogIndex() + message.entries().size(),
+                "read_context_id", message.readContextId()));
+        }
+    }
+
+    private void traceAppendEntriesReply(Object message) {
+        if (!(message instanceof MessageTypes.AppendEntriesReply reply) || !reply.success()) {
+            return;
+        }
+        for (Map.Entry<Long, ClientRequestTrace> entry : writeTraces.entrySet()) {
+            if (reply.conflictIndex() >= entry.getKey()) {
+                entry.getValue().markOnce(nodeId, "follower_ack", reply.followerId(),
+                    Map.of("follower", reply.followerId(), "match_index", reply.conflictIndex()));
+            }
+        }
+        if (reply.readContextId() != 0) {
+            for (Map.Entry<Long, ClientRequestTrace> entry : readTraces.entrySet()) {
+                if (entry.getKey() <= reply.readContextId()) {
+                    entry.getValue().markOnce(nodeId, "follower_ack",
+                        reply.followerId(), Map.of(
+                            "follower", reply.followerId(),
+                            "read_context_id", reply.readContextId()));
+                }
+            }
+        }
+    }
+
+    private void traceCommittedWrites() {
+        for (Map.Entry<Long, ClientRequestTrace> entry : writeTraces.entrySet()) {
+            long index = entry.getKey();
+            ClientRequestTrace trace = entry.getValue();
+            if (node.commitIndex() >= index) {
+                trace.markOnce(nodeId, "committed", Long.toString(index),
+                    Map.of("commit_index", node.commitIndex()));
+            }
+            if (node.lastApplied() >= index) {
+                trace.markOnce(nodeId, "applied", Long.toString(index),
+                    Map.of("last_applied", node.lastApplied()));
+            }
+        }
     }
 
     private void scheduleTimeout(CompletableFuture<ClientResponse> response) {
@@ -476,16 +593,20 @@ public final class RaftNodeHost implements AutoCloseable {
         private final long readId;
         private final String key;
         private final CompletableFuture<ClientResponse> response;
+        private final ClientRequestTrace trace;
         private long index = -1;
 
-        private PendingRead(long readId, String key, CompletableFuture<ClientResponse> response) {
+        private PendingRead(long readId, String key, CompletableFuture<ClientResponse> response,
+                            ClientRequestTrace trace) {
             this.readId = readId;
             this.key = key;
             this.response = response;
+            this.trace = trace;
         }
         private long readId() { return readId; }
         private String key() { return key; }
         private CompletableFuture<ClientResponse> response() { return response; }
+        private ClientRequestTrace trace() { return trace; }
         private long index() { return index; }
         private void setIndex(long index) { this.index = index; }
     }

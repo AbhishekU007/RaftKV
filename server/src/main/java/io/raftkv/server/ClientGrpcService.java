@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 final class ClientGrpcService {
@@ -28,9 +29,17 @@ final class ClientGrpcService {
             .setResponseMarshaller(new ByteArrayMarshaller())
             .build();
 
-    private final Function<ClientRequest, CompletableFuture<ClientResponse>> handler;
+    private final String nodeId;
+    private final BiFunction<ClientRequest, ClientRequestTrace,
+        CompletableFuture<ClientResponse>> handler;
 
     ClientGrpcService(Function<ClientRequest, CompletableFuture<ClientResponse>> handler) {
+        this("unknown", (request, trace) -> Objects.requireNonNull(handler).apply(request));
+    }
+
+    ClientGrpcService(String nodeId, BiFunction<ClientRequest, ClientRequestTrace,
+        CompletableFuture<ClientResponse>> handler) {
+        this.nodeId = Objects.requireNonNull(nodeId);
         this.handler = Objects.requireNonNull(handler);
     }
 
@@ -47,26 +56,37 @@ final class ClientGrpcService {
                         .asRuntimeException());
                     return;
                 }
-                handler.apply(request).whenComplete((response, error) -> {
+                ClientRequestTrace trace = ClientRequestTrace.begin(nodeId, request);
+                if (trace != null) trace.mark(nodeId, "client_request_received", java.util.Map.of());
+                handler.apply(request, trace).whenComplete((response, error) -> {
                     if (error != null) {
                         observer.onError(io.grpc.Status.INTERNAL
                             .withDescription("Client request failed")
                             .withCause(error)
                             .asRuntimeException());
+                        markReply(trace, "INTERNAL");
                         return;
                     }
                     try {
                         observer.onNext(encodeResponse(response));
                         observer.onCompleted();
+                        markReply(trace, response.status().name());
                     } catch (IOException encodeError) {
                         observer.onError(io.grpc.Status.INTERNAL
                             .withDescription("Could not encode client response")
                             .withCause(encodeError)
                             .asRuntimeException());
+                        markReply(trace, "INTERNAL");
                     }
                 });
             }))
             .build();
+    }
+
+    private void markReply(ClientRequestTrace trace, String status) {
+        if (trace != null) {
+            trace.mark(nodeId, "reply_sent", java.util.Map.of("status", status));
+        }
     }
 
     static byte[] encodeRequest(ClientRequest request) throws IOException {

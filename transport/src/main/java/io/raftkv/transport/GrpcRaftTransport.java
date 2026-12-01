@@ -30,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
@@ -49,6 +50,7 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
     private final Set<String> blockedPeers = ConcurrentHashMap.newKeySet();
     private final Consumer<Throwable> errorHandler;
     private final LongConsumer appendEntriesLatencyObserver;
+    private final BiConsumer<String, MessageTypes.AppendEntries> appendEntriesSentObserver;
     private volatile Consumer<Received> receiver = message -> {
         throw new IllegalStateException("Raft transport receiver is not installed");
     };
@@ -63,8 +65,17 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
     public GrpcRaftTransport(Map<String, String> peerTargets,
                              Consumer<Throwable> errorHandler,
                              LongConsumer appendEntriesLatencyObserver) {
+        this(peerTargets, errorHandler, appendEntriesLatencyObserver, (peer, message) -> {});
+    }
+
+    public GrpcRaftTransport(Map<String, String> peerTargets,
+                             Consumer<Throwable> errorHandler,
+                             LongConsumer appendEntriesLatencyObserver,
+                             BiConsumer<String, MessageTypes.AppendEntries>
+                                 appendEntriesSentObserver) {
         this.errorHandler = Objects.requireNonNull(errorHandler);
         this.appendEntriesLatencyObserver = Objects.requireNonNull(appendEntriesLatencyObserver);
+        this.appendEntriesSentObserver = Objects.requireNonNull(appendEntriesSentObserver);
         peerTargets.forEach((peer, target) -> channels.put(peer,
             ManagedChannelBuilder.forTarget(target).usePlaintext().build()));
     }
@@ -132,6 +143,9 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
         if (channel == null) {
             errorHandler.accept(new IllegalArgumentException("No gRPC target configured for " + to));
             return;
+        }
+        if (message instanceof MessageTypes.AppendEntries appendEntriesMessage) {
+            appendEntriesSentObserver.accept(to, appendEntriesMessage);
         }
         try {
             ClientCalls.asyncUnaryCall(channel.newCall(DELIVER,
