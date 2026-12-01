@@ -1,5 +1,10 @@
 .gradle/
 **/build/
 **/bin/
+**/node_modules/
+dashboard/dist/
+dashboard/tsconfig.tsbuildinfo
+dashboard/test-results/
+dashboard/playwright-report/
 *.iml
 .idea/
