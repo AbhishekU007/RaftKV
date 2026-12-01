@@ -74,6 +74,8 @@ public final class RaftKvClient implements AutoCloseable {
         boolean outcomeUnknown = false;
         ClientCallFailure.Category unknownCause = ClientCallFailure.Category.OTHER;
         ClientCallFailure.Category definiteCause = ClientCallFailure.Category.OTHER;
+        ClientCallFailure.Diagnostic unknownDiagnostic =
+            ClientCallFailure.Diagnostic.from(null);
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             if (!targets.containsKey(preferred)) preferred = order.get(attempt % order.size());
             final byte[] encodedRequest;
@@ -95,6 +97,7 @@ public final class RaftKvClient implements AutoCloseable {
                 } catch (IOException error) {
                     outcomeUnknown = true;
                     unknownCause = ClientCallFailure.Category.OTHER;
+                    unknownDiagnostic = ClientCallFailure.Diagnostic.from(error, "OK");
                     lastFailure = error;
                     preferred = order.get((attempt + 1) % order.size());
                     pauseBeforeRetry(attempt);
@@ -109,6 +112,8 @@ public final class RaftKvClient implements AutoCloseable {
                     case TIMEOUT -> {
                         outcomeUnknown = true;
                         unknownCause = ClientCallFailure.Category.TIMEOUT;
+                        unknownDiagnostic = new ClientCallFailure.Diagnostic(
+                            "server.ClientResponse", "APPLICATION_TIMEOUT", "none");
                     }
                     case NOT_LEADER -> {
                         if (!outcomeUnknown) definiteCause = ClientCallFailure.Category.NOT_LEADER;
@@ -131,15 +136,20 @@ public final class RaftKvClient implements AutoCloseable {
                 if (code == Status.Code.DEADLINE_EXCEEDED) {
                     outcomeUnknown = true;
                     unknownCause = ClientCallFailure.Category.TIMEOUT;
+                    unknownDiagnostic = ClientCallFailure.Diagnostic.from(error);
                 } else if (isConnectionRefused(error)) {
+                    // A refused TCP connect happens before an RPC request can reach the server.
                     if (!outcomeUnknown) {
                         definiteCause = ClientCallFailure.Category.CONNECTION_REFUSED;
                     }
                 } else if (code == Status.Code.INVALID_ARGUMENT) {
                     if (!outcomeUnknown) definiteCause = ClientCallFailure.Category.OTHER;
                 } else {
+                    // Generic transport statuses such as UNAVAILABLE do not prove the server
+                    // never received the request, so keep the operation outcome unknown.
                     outcomeUnknown = true;
                     unknownCause = ClientCallFailure.Category.OTHER;
+                    unknownDiagnostic = ClientCallFailure.Diagnostic.from(error);
                 }
                 preferred = order.get((attempt + 1) % order.size());
             }
@@ -149,7 +159,9 @@ public final class RaftKvClient implements AutoCloseable {
         }
         ClientCallFailure.Category category = outcomeUnknown ? unknownCause : definiteCause;
         throw new ClientCallFailure("Raft cluster remained unavailable after " + maxAttempts
-            + " attempts; lastResponse=" + lastResponse, category, outcomeUnknown, lastFailure);
+            + " attempts; lastResponse=" + lastResponse, category, outcomeUnknown, lastFailure,
+            outcomeUnknown ? unknownDiagnostic
+                : ClientCallFailure.Diagnostic.from(lastFailure));
     }
 
     private static boolean isConnectionRefused(Throwable error) {

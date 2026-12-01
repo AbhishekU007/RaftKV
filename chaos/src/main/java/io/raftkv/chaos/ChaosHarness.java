@@ -58,7 +58,7 @@ public final class ChaosHarness {
 
         ConcurrentLinkedQueue<HistoryOperation> history = new ConcurrentLinkedQueue<>();
         ConcurrentLinkedQueue<FailedOperation> failedOperations = new ConcurrentLinkedQueue<>();
-        Map<String, ClientCallFailure.Category> unknownCausesById = new ConcurrentHashMap<>();
+        Map<String, FailureDetail> unknownDetailsById = new ConcurrentHashMap<>();
         Map<ClientCallFailure.Category, LongAdder> unknownByCause = new EnumMap<>(
             ClientCallFailure.Category.class);
         Map<ClientCallFailure.Category, LongAdder> failuresByCause = new EnumMap<>(
@@ -93,7 +93,7 @@ public final class ChaosHarness {
             for (String key : KEYS) observedValues.put(key, "initial-" + key);
             localReadProbeDetected = config.mutation().equals("local-read")
                 && runLocalReadMutationProbe(docker, statusClients, targets, history,
-                    failedOperations, unknownCausesById, unknownByCause, failuresByCause,
+                    failedOperations, unknownDetailsById, unknownByCause, failuresByCause,
                     operationCounts, acknowledgedWrites, startNanos, runId);
 
             long workloadStartNanos = System.nanoTime();
@@ -104,7 +104,7 @@ public final class ChaosHarness {
             for (int i = 0; i < CLIENT_COUNT; i++) {
                 int clientIndex = i;
                 workerTasks.add(workers.submit(() -> runClient(clientIndex, client, history,
-                    failedOperations, unknownCausesById, unknownByCause, failuresByCause,
+                    failedOperations, unknownDetailsById, unknownByCause, failuresByCause,
                     runId, operationCounts, observedValues, acknowledgedWrites,
                     clientsRunning, clientStart, startNanos, deadlineNanos, config.seed())));
             }
@@ -137,7 +137,7 @@ public final class ChaosHarness {
 
             awaitLeader(statusClients, Duration.ofSeconds(30));
             recordFinalReads(client, history, operationCounts, startNanos,
-                failedOperations, unknownCausesById, unknownByCause, failuresByCause,
+                failedOperations, unknownDetailsById, unknownByCause, failuresByCause,
                 finalReadsComplete, runId);
         }
 
@@ -155,7 +155,8 @@ public final class ChaosHarness {
                 .toList()
             : historySnapshot;
         LinearizabilityChecker.CheckResult check =
-            new LinearizabilityChecker().check(checkerInput);
+            new LinearizabilityChecker().check(checkerInput,
+                new LinearizabilityChecker.Limits(4096, 25_000, Duration.ofSeconds(10)));
         long recordedEventCount = eventSnapshot.size();
         Map<FaultType, Long> eventCounts = countEvents(eventSnapshot);
         long completedEventCount = eventCounts.values().stream()
@@ -176,12 +177,13 @@ public final class ChaosHarness {
         Path historyPath = outputDirectory.resolve(stem + "-history.csv");
         Path eventsPath = outputDirectory.resolve(stem + "-events.csv");
         Path reportPath = outputDirectory.resolve(stem + ".md");
-        writeHistory(historyPath, historySnapshot, failedSnapshot, unknownCausesById);
+        writeHistory(historyPath, historySnapshot, failedSnapshot, unknownDetailsById);
         writeEvents(eventsPath, eventSnapshot);
         writeReport(reportPath, config, startedAt, elapsedMillis.get(), historySnapshot,
             operationCounts, acknowledgedWrites.sum(), minimumAcknowledgedWrites,
             failedSnapshot, unknownCount, unknownPercent,
             snapshotCounts(unknownByCause), snapshotCounts(failuresByCause),
+            unknownDetailsById,
             restartedNodes, finalReadsComplete.get(), check, eventSnapshot, eventCounts,
             historyPath.getFileName().toString(), eventsPath.getFileName().toString(),
             acceptanceFailures, localReadProbeDetected);
@@ -231,7 +233,7 @@ public final class ChaosHarness {
     private static boolean runLocalReadMutationProbe(
         DockerControl docker, StatusClients statusClients, Map<String, String> targets,
         Collection<HistoryOperation> history, Collection<FailedOperation> failedOperations,
-        Map<String, ClientCallFailure.Category> unknownCausesById,
+        Map<String, FailureDetail> unknownDetailsById,
         Map<ClientCallFailure.Category, LongAdder> unknownByCause,
         Map<ClientCallFailure.Category, LongAdder> failuresByCause,
         Map<String, LongAdder> operationCounts, LongAdder acknowledgedWrites,
@@ -312,7 +314,8 @@ public final class ChaosHarness {
                         String id = "local-read-probe-get-" + runId;
                         history.add(HistoryOperation.outcomeUnknown(id, probeClientId, 0,
                             HistoryOperation.Type.GET, key, null, null, readInvoke, failedAt));
-                        unknownCausesById.put(id, error.category());
+                        unknownDetailsById.put(id,
+                            new FailureDetail(error.category(), error.diagnostic()));
                         unknownByCause.get(error.category()).increment();
                     } else {
                         failedOperations.add(new FailedOperation(
@@ -413,7 +416,7 @@ public final class ChaosHarness {
     private static void runClient(int clientIndex, RaftKvClient client,
                                   Collection<HistoryOperation> history,
                                   Collection<FailedOperation> failedOperations,
-                                  Map<String, ClientCallFailure.Category> unknownCausesById,
+                                  Map<String, FailureDetail> unknownDetailsById,
                                   Map<ClientCallFailure.Category, LongAdder> unknownByCause,
                                   Map<ClientCallFailure.Category, LongAdder> failuresByCause,
                                   String runId,
@@ -482,7 +485,8 @@ public final class ChaosHarness {
                     if (error.outcomeUnknown()) {
                         history.add(HistoryOperation.outcomeUnknown(id, clientId, writeSequence,
                             type, key, expected, value, invoke, observedAt));
-                        unknownCausesById.put(id, error.category());
+                        unknownDetailsById.put(id,
+                            new FailureDetail(error.category(), error.diagnostic()));
                         unknownByCause.get(error.category()).increment();
                     } else {
                         failedOperations.add(new FailedOperation(id, clientId, writeSequence,
@@ -501,7 +505,7 @@ public final class ChaosHarness {
                                          Map<String, LongAdder> operationCounts,
                                          long startNanos,
                                          Collection<FailedOperation> failedOperations,
-                                         Map<String, ClientCallFailure.Category> unknownCausesById,
+                                         Map<String, FailureDetail> unknownDetailsById,
                                          Map<ClientCallFailure.Category, LongAdder> unknownByCause,
                                          Map<ClientCallFailure.Category, LongAdder> failuresByCause,
                                          AtomicBoolean allReadsSucceeded, String runId) {
@@ -533,7 +537,8 @@ public final class ChaosHarness {
                     history.add(HistoryOperation.outcomeUnknown(id,
                         "chaos-final-reader-" + runId, sequence++,
                         HistoryOperation.Type.GET, key, null, null, invoke, observedAt));
-                    unknownCausesById.put(id, error.category());
+                    unknownDetailsById.put(id,
+                        new FailureDetail(error.category(), error.diagnostic()));
                     unknownByCause.get(error.category()).increment();
                 } else {
                     failedOperations.add(new FailedOperation(id,
@@ -654,7 +659,7 @@ public final class ChaosHarness {
 
     static void writeHistory(Path path, Collection<HistoryOperation> input,
                              Collection<FailedOperation> failedInput,
-                             Map<String, ClientCallFailure.Category> unknownCausesById)
+                             Map<String, FailureDetail> unknownDetailsById)
         throws IOException {
         List<HistoryOperation> history = new ArrayList<>(input);
         history.sort(java.util.Comparator.comparingLong(HistoryOperation::invokeTime)
@@ -664,7 +669,8 @@ public final class ChaosHarness {
             .thenComparing(FailedOperation::id));
         try (var writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
             writer.write("id,client_id,sequence,op,key,expected,value,invoke_ms,return_ms,"
-                + "timeout_observed_ms,outcome,value_result,cas_success,failure_cause");
+                + "timeout_observed_ms,outcome,value_result,cas_success,failure_cause,"
+                + "exception_class,grpc_status,root_cause_class");
             writer.newLine();
             for (HistoryOperation operation : history) {
                 HistoryOperation.Result result = operation.result();
@@ -679,8 +685,17 @@ public final class ChaosHarness {
                     result == null || result.casSuccess() == null
                         ? "" : result.casSuccess().toString(),
                     operation.outcomeUnknown()
-                        ? unknownCausesById.getOrDefault(operation.id(),
-                            ClientCallFailure.Category.OTHER).name() : ""));
+                        ? unknownDetailsById.getOrDefault(operation.id(),
+                            FailureDetail.other()).category().name() : "",
+                    operation.outcomeUnknown()
+                        ? unknownDetailsById.getOrDefault(operation.id(),
+                            FailureDetail.other()).diagnostic().exceptionClass() : "",
+                    operation.outcomeUnknown()
+                        ? unknownDetailsById.getOrDefault(operation.id(),
+                            FailureDetail.other()).diagnostic().grpcStatusCode() : "",
+                    operation.outcomeUnknown()
+                        ? unknownDetailsById.getOrDefault(operation.id(),
+                            FailureDetail.other()).diagnostic().rootCauseClass() : ""));
             }
             for (FailedOperation failure : failures) {
                 writeCsvRow(writer, List.of(
@@ -688,7 +703,7 @@ public final class ChaosHarness {
                     failure.type().name(), failure.key(), nullToEmpty(failure.expected()),
                     nullToEmpty(failure.value()), Long.toString(failure.invokeTime()),
                     Long.toString(failure.failedAt()), "", "failed", "", "",
-                    failure.category().name()));
+                    failure.category().name(), "", "", ""));
             }
         }
     }
@@ -714,6 +729,7 @@ public final class ChaosHarness {
                                     long unknownOutcomes, double unknownPercent,
                                     Map<ClientCallFailure.Category, Long> unknownByCause,
                                     Map<ClientCallFailure.Category, Long> failuresByCause,
+                                    Map<String, FailureDetail> unknownDetailsById,
                                     long restartedNodes, boolean finalReadsComplete,
                                     LinearizabilityChecker.CheckResult check,
                                     Collection<ChaosEvent> events,
@@ -754,6 +770,24 @@ public final class ChaosHarness {
             report.append("  - ").append(category).append(": ")
                 .append(unknownByCause.getOrDefault(category, 0L)).append('\n');
         }
+        Map<String, Long> otherUnknownDiagnostics = new java.util.TreeMap<>();
+        unknownDetailsById.values().stream()
+            .filter(detail -> detail.category() == ClientCallFailure.Category.OTHER)
+            .forEach(detail -> {
+                ClientCallFailure.Diagnostic diagnostic = detail.diagnostic();
+                String label = diagnostic.exceptionClass() + " | "
+                    + diagnostic.grpcStatusCode() + " | root="
+                    + diagnostic.rootCauseClass();
+                otherUnknownDiagnostics.merge(label, 1L, Long::sum);
+            });
+        report.append("- OTHER unknowns by exception class / gRPC status / root cause:\n");
+        if (otherUnknownDiagnostics.isEmpty()) {
+            report.append("  - none\n");
+        } else {
+            otherUnknownDiagnostics.forEach((label, count) ->
+                report.append("  - ").append(label).append(": ")
+                    .append(count).append(" (ambiguous; could have applied)\n"));
+        }
         report.append("- Definitely failed operations by cause:\n");
         for (ClientCallFailure.Category category : ClientCallFailure.Category.values()) {
             report.append("  - ").append(category).append(": ")
@@ -782,7 +816,7 @@ public final class ChaosHarness {
             .append(check.outcome() == LinearizabilityChecker.Outcome.INCONCLUSIVE ? 1 : 0)
             .append("; partitions: ").append(check.keyPartitions())
             .append("; explored states: ").append(check.exploredStates())
-            .append("; limits: 4096 operations/key, 5000 states, 10 seconds\n")
+            .append("; limits: 4096 operations/key, 25000 states, 10 seconds\n")
             .append("- Nemesis events: ").append(completedEvents).append(" completed, ")
             .append(events.size()).append(" recorded (").append(incompleteEvents)
             .append(" incomplete; required completed minimum: ")
@@ -847,6 +881,14 @@ public final class ChaosHarness {
                            HistoryOperation.Type type, String key, String expected,
                            String value, long invokeTime, long failedAt,
                            ClientCallFailure.Category category) {}
+
+    record FailureDetail(ClientCallFailure.Category category,
+                         ClientCallFailure.Diagnostic diagnostic) {
+        static FailureDetail other() {
+            return new FailureDetail(ClientCallFailure.Category.OTHER,
+                ClientCallFailure.Diagnostic.from(null));
+        }
+    }
 
     enum FaultType {
         KILL_RESTART, PAUSE_RESUME, PARTITION_HEAL, LATENCY, PACKET_LOSS, RESTART_ALL

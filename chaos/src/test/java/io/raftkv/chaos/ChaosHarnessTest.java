@@ -2,6 +2,7 @@ package io.raftkv.chaos;
 
 import io.raftkv.checker.HistoryOperation;
 import io.raftkv.checker.LinearizabilityChecker;
+import io.raftkv.server.ClientCallFailure;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -154,13 +155,21 @@ final class ChaosHarnessTest {
             3, 4, io.raftkv.server.ClientCallFailure.Category.NOT_LEADER);
 
         ChaosHarness.writeHistory(historyPath, List.of(unknown), List.of(rejected),
-            Map.of("unknown", io.raftkv.server.ClientCallFailure.Category.TIMEOUT));
+            Map.of("unknown", new ChaosHarness.FailureDetail(
+                io.raftkv.server.ClientCallFailure.Category.TIMEOUT,
+                new ClientCallFailure.Diagnostic(
+                    "java.lang.IllegalStateException", "UNAVAILABLE",
+                    "java.lang.IllegalStateException"))));
 
         List<String> rows = Files.readAllLines(historyPath);
+        assertTrue(rows.get(0).endsWith(
+            "failure_cause,exception_class,grpc_status,root_cause_class"));
         assertTrue(rows.get(1).contains("\"unknown\""));
-        assertTrue(rows.get(1).endsWith("\"TIMEOUT\""));
+        assertTrue(rows.get(1).contains(
+            "\"TIMEOUT\",\"java.lang.IllegalStateException\",\"UNAVAILABLE\","
+                + "\"java.lang.IllegalStateException\""));
         assertTrue(rows.get(2).contains("\"failed\""));
-        assertTrue(rows.get(2).endsWith("\"NOT_LEADER\""));
+        assertTrue(rows.get(2).contains("\"NOT_LEADER\",\"\",\"\",\"\""));
     }
 
     private static Map<ChaosHarness.FaultType, Long> allEventTypes() {

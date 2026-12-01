@@ -93,7 +93,7 @@ if ! command -v timeout >/dev/null 2>&1; then
 fi
 
 timeout --foreground --signal=TERM --kill-after=15s 5m \
-  "${COMPOSE[@]}" down --remove-orphans
+  "${COMPOSE[@]}" down --volumes --remove-orphans
 timeout --foreground --signal=TERM --kill-after=15s 5m \
   "${COMPOSE[@]}" up --build --no-start
 "${COMPOSE[@]}" start n1 n2 n3
