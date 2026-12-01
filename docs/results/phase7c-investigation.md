@@ -1,16 +1,28 @@
-# Phase 7c Investigation (Incomplete)
+# Phase 7c Investigation (Acceptance Failed)
 
-This records measured Phase 7c work. It is not a Phase 7c acceptance report:
-the final HEAD 5-minute comparison failed its post-run leader check, and the
-requested Docker-network latency comparison and 1-hour run remain incomplete.
+This records measured Phase 7c work and its failed acceptance gates. No Phase 8
+work was started.
 
 ## Git and cluster recovery
 
-The local `master` and `origin/master` divergence remains 9 commits ahead and
-5 behind. The prior Git check fetched and reported the remote-only commit
-details and recommendation in [Phase 7b investigation](./phase7b-investigation.md).
-During this continuation, no additional fetch, push, pull, merge, or rebase
-was performed.
+The prior Phase 7b check recorded 9 local-only and 5 remote-only commits.
+After the Phase 7c local commits, the checked refs report 13 local-only and 5
+remote-only commits. No push, pull, merge, rebase, or fetch was performed in
+this continuation; the remote-only commit metadata is listed below.
+
+The five remote-only commits (author: Abhishek Upadhyay) are:
+
+| Hash | Date | Subject | Changed files |
+|---|---|---|---|
+| `fca03f1843db5789fcf176ee2d76bc147e0285c2` | 2026-11-30T17:04:09+05:30 | `test(sim): add long-isolation write probe` | `docs/DECISIONS.md`, `docs/PROGRESS.md`, `docs/results/mutation-table.md`, `docs/results/phase5b-long-isolation-probe-500.csv`, `docs/results/phase5b-long-isolation-probe-500.md`, `sim/src/main/java/io/raftkv/sim/ElectionSimulation.java`, `sim/src/test/java/io/raftkv/sim/Phase5bLongIsolationProbeTest.java` |
+| `190d389e0ca3ce84894a77eeb4fbcefb1a83e99f` | 2026-11-30T17:09:46+05:30 | `test(sim): inject vote freshness mutation` | `docs/DECISIONS.md`, `docs/PROGRESS.md`, `docs/results/mutation-table.md`, `docs/results/phase5b-vote-freshness-index-only-500.csv`, `docs/results/phase5b-vote-freshness-index-only-500.md`, `raft-core/src/main/java/io/raftkv/core/LogFreshnessPolicy.java`, `raft-core/src/main/java/io/raftkv/core/RaftNode.java`, `sim/src/main/java/io/raftkv/sim/ElectionSimulation.java`, `sim/src/main/java/io/raftkv/sim/SimulationMutation.java`, `sim/src/test/java/io/raftkv/sim/Phase5bMutationTest.java`, `sim/src/test/java/io/raftkv/sim/Phase5bVoteFreshnessMutationTest.java` |
+| `84c40ae6fb71d27c945ee97e1f265fcbfb249adb` | 2026-12-01T01:32:58+05:30 | `fix(server): use absolute log index after compaction` | `server/src/main/java/io/raftkv/server/RaftNodeHost.java`, `server/src/test/java/io/raftkv/server/Phase3FailureRecoveryIntegrationTest.java` |
+| `c9496f6c0c44f932decfe48879e7099a88c1b183` | 2026-12-01T01:33:39+05:30 | `test(chaos): add end-to-end Docker fault harness` | `.gitattributes`, `Dockerfile`, `chaos/build.gradle.kts`, `chaos/docker-compose.override.yml`, `chaos/run.sh`, `chaos/src/main/java/io/raftkv/chaos/ChaosHarness.java`, `chaos/src/test/java/io/raftkv/chaos/ChaosHarnessTest.java`, `deploy/docker-compose.yml` |
+| `bbe4756a86146b0870873ea22563aa11db0b169c` | 2026-12-01T01:33:56+05:30 | `docs(chaos): record Phase 6 run results` | `docs/DECISIONS.md`, `docs/PROGRESS.md`, `docs/results/phase6-chaos-15m-events.csv`, `docs/results/phase6-chaos-15m-history.csv`, `docs/results/phase6-chaos-15m.md`, `docs/results/phase6-chaos-1h-events.csv`, `docs/results/phase6-chaos-1h-history.csv`, `docs/results/phase6-chaos-1h.md`, `docs/results/phase6-chaos-1m-events.csv`, `docs/results/phase6-chaos-1m-history.csv`, `docs/results/phase6-chaos-1m.md`, `docs/results/phase6-chaos-44m-events.csv`, `docs/results/phase6-chaos-44m-history.csv`, `docs/results/phase6-chaos-44m.md` |
+
+Recommendation: keep both commit lines separate and review the remote-only
+changes against local equivalents before a deliberate integration decision.
+No integration or push was performed.
 
 The preserved `raftkv-chaos` diagnostic cluster had previously been observed
 with no `tc` qdisc rules, all three configured peer IPs, and a converged
@@ -69,6 +81,8 @@ operations divided by all recorded client operations.
 | `4a5a31b` | 5m r2 | 142 | 429/811 (52.90%) | FAIL; INCONCLUSIVE at 25,000 states; write/event minima missed |
 | `4a5a31b` | 5m r3 | unavailable | unavailable | FAIL; post-workload stable-leader check failed; no report was produced |
 | current code | 15m reconnect-fix | 372 | 1,130/2,395 (47.18%) | FAIL; checker INCONCLUSIVE at 25,000 states; write minimum missed (372/450) |
+| current code | 1h reconnect-fix | 1,122 | 5,151/9,493 (54.26%) | FAIL; checker INCONCLUSIVE at 25,000 states; write minimum missed (1,122/1,800) |
+| current code | 15m reconnect-fix | 372 | 1,130/2,395 (47.18%) | FAIL; checker INCONCLUSIVE at 25,000 states; write minimum missed (372/450) |
 
 The two completed HEAD 5-minute reports are [r1](./phase7c-head-5m-r1.md)
 and [r2](./phase7c-head-5m-r2.md). Individual 1-minute reports and CSVs are
@@ -107,44 +121,64 @@ Tests continue to accept all 55 known-good histories after unknown-GET
 conversion, check this witness-removal behavior, and ensure a write-only
 contradictory-CAS history remains rejected.
 
-## Latency
+## Earlier server-stage trace
 
-The existing host-mapped, one-client, five-run measurements remain the only
-end-to-end path measurements: GET p50/p99 44.909/50.478 ms and PUT p50/p99
-202.423/217.953 ms. The single in-process stage trace remains one sample, not
-a distribution:
+The earlier single in-process sample measured 36.018 ms from server receipt to
+PUT reply and 15.176 ms for GET. It showed direct AppendEntries and ReadIndex
+dispatch rather than a wait for the 50 ms heartbeat tick; see the detailed
+[Phase 7b trace](./phase7b-investigation.md). These are single samples, not a
+latency distribution.
 
-| Path / stage | GET | PUT |
-|---|---:|---:|
-| Host-mapped benchmark p50 | 44.909 ms | 202.423 ms |
-| Server receive to reply, in-process trace | 15.176 ms | 36.018 ms |
-| Docker-network client benchmark | Not measured | Not measured |
+## Test and acceptance evidence
 
-The trace showed direct AppendEntries and ReadIndex dispatch rather than a wait
-for the 50 ms heartbeat tick, so that hypothesis was not confirmed. Client
-channels are reused; the client follows explicit `NOT_LEADER` hints and rotates
-to another node for generic transport failures. No custom TCP socket settings
-were found. With no host-versus-Docker-network measurement, the remaining
-end-to-end latency was not attributed to a specific network or client-path
-cause, and no latency optimization was made.
-
-## Validation and incomplete work
-
-Under low JVM caps, `:chaos:test` passed 11 tests, `:checker:test` passed 10,
+Under low JVM caps, `:chaos:test` passed 12 tests, `:checker:test` passed 10,
 and the focused `RaftKvClientOutcomeTest` passed 7. A full multi-module test
 attempt could not complete the server test process because the Windows paging
 file was too small for JVM native memory allocation; the focused outcome suite
 subsequently passed with stricter memory caps.
 
-The reconnect-fixed 15-minute report is [here](./phase7c-chaos-15m-reconnect-fix.md);
-its event and history CSVs are preserved alongside it. All 506 recorded
-nemesis events completed, final post-heal reads passed 8/8, and post-run
-diagnostics showed `noqueue` on all nodes and a converged term-208 cluster at
-commit/applied index 913. The run nevertheless failed acceptance: 372 writes
-were acknowledged against a 450 minimum, and the checker explored 25,000
-states both before and after unknown-GET filtering and returned INCONCLUSIVE.
-This is not a checker pass or an observed violation.
+The reconnect-fixed [15-minute](./phase7c-chaos-15m-reconnect-fix.md) and
+[1-hour](./phase7c-chaos-1h-reconnect-fix.md) reports and raw CSVs are
+preserved. The 15-minute run completed all 506 events (85 partition/heal),
+passed final reads 8/8, and recovered to term 208/index 913 with no qdisc
+rules. The 1-hour run completed all 2,028 events (338 of each type), passed
+final reads 8/8, and recovered to term 885/index 3297 with no qdisc rules.
+Both failed acceptance: each missed its acknowledged-write minimum and the
+complete-history checker returned INCONCLUSIVE at 25,000 states. Neither run
+establishes zero lost acknowledged writes; no invariant violation was reported,
+but the checker did not finish.
 
-The Docker-network latency benchmark remains unmeasured. The 1-hour run is
-currently in progress. No Phase 8 work was started. No Phase 7c commits were
-made because the requested comparisons and acceptance evidence are incomplete.
+## Client-path latency comparison
+
+The same three-node cluster was used at stable term 885 (leader n2); all qdiscs
+were `noqueue`. Each closed-loop sample used one client, five 10-second
+measurements, and 30 seconds of discarded warm-up per run. The report files
+contain per-run results:
+
+| Path | Operation | p50 median (min–max), ms | p99 median (min–max), ms | Errors / unknown |
+|---|---|---:|---:|---:|
+| Host-mapped ports, repeat set | GET | 30.169 (30.069–34.936) | 35.683 (35.488–39.945) | 0 / 0 |
+| Docker network (`n1:7001`, etc.) | GET | 29.991 (29.984–29.997) | 34.225 (31.314–35.286) | 0 / 0 |
+| Host-mapped ports, repeat set | PUT | 202.542 (202.002–203.097) | 205.855 (205.373–213.079) | 0 / 0 |
+| Docker network (`n1:7001`, etc.) | PUT | 182.551 (182.116–184.878) | 187.679 (185.094–192.234) | 0 / 0 |
+
+The host-mapped GET and PUT runs are
+[GET](./bench/load-read-only-3nodes-1clients-1796148251956.md) and
+[PUT repeat](./bench/load-write-only-3nodes-1clients-1796149148409.md); the
+Docker-network runs are [GET](./bench/load-read-only-3nodes-1clients-1796148681914.md)
+and [PUT](./bench/load-write-only-3nodes-1clients-1796148883751.md). An initial
+host-mapped PUT set measured p50/p99 medians 93.074/95.439 ms, but a second
+five-run set did not reproduce it; its report is retained
+[here](./bench/load-write-only-3nodes-1clients-1796148453810.md). Thus the
+network-path difference is small for GET and modest for the repeat PUT
+comparison, while that first PUT set is an unexplained outlier. The runs were
+sequential, not interleaved, so they do not justify attributing the outlier to
+the network path or changing transport settings.
+
+`RaftKvClient` constructs one `ManagedChannel` per node and reuses them across
+operations within each benchmark run; explicit `NOT_LEADER` leader hints are
+followed. The client uses gRPC plaintext with no custom TCP socket options.
+No latency optimization was made because the path results do not isolate a
+stable code-level cause.
+
+No Phase 8 work was started.

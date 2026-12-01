@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T18:19:08.406401800Z",
+  "scenario" : "write-only",
+  "endpoints" : [ "127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.1913191,
+    "operations" : 52,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.0015,
+    "p95Millis" : 205.0184,
+    "p99Millis" : 208.2348
+  }, {
+    "seconds" : 10.0560661,
+    "operations" : 53,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.5008,
+    "p95Millis" : 204.6109,
+    "p99Millis" : 205.8444
+  }, {
+    "seconds" : 10.137432,
+    "operations" : 50,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.5416,
+    "p95Millis" : 204.7329,
+    "p99Millis" : 205.3733
+  }, {
+    "seconds" : 10.0135898,
+    "operations" : 51,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 203.0973,
+    "p95Millis" : 205.737,
+    "p99Millis" : 205.8548
+  }, {
+    "seconds" : 10.095929,
+    "operations" : 54,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 202.5805,
+    "p95Millis" : 205.5081,
+    "p99Millis" : 213.0791
+  } ],
+  "summary" : {
+    "throughputOpsPerSecond" : {
+      "median" : 5.102381692670186,
+      "min" : 4.9322155749108845,
+      "max" : 5.3486905464568935,
+      "spreadMaxMinusMin" : 0.416474971546009
+    },
+    "p50LatencyMs" : {
+      "median" : 202.5416,
+      "min" : 202.0015,
+      "max" : 203.0973,
+      "spreadMaxMinusMin" : 1.095799999999997
+    },
+    "p99LatencyMs" : {
+      "median" : 205.8548,
+      "min" : 205.3733,
+      "max" : 213.0791,
+      "spreadMaxMinusMin" : 7.705800000000011
+    },
+    "p95LatencyMs" : {
+      "median" : 205.0184,
+      "min" : 204.6109,
+      "max" : 205.737,
+      "spreadMaxMinusMin" : 1.126100000000008
+    }
+  }
+}

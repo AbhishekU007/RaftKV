@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T18:07:33.806445500Z",
+  "scenario" : "write-only",
+  "endpoints" : [ "127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.0679718,
+    "operations" : 110,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 93.0739,
+    "p95Millis" : 94.6691,
+    "p99Millis" : 95.112
+  }, {
+    "seconds" : 10.0743823,
+    "operations" : 112,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 93.178,
+    "p95Millis" : 94.9221,
+    "p99Millis" : 95.3455
+  }, {
+    "seconds" : 10.0733915,
+    "operations" : 113,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 93.0466,
+    "p95Millis" : 94.8329,
+    "p99Millis" : 95.4392
+  }, {
+    "seconds" : 10.0925383,
+    "operations" : 114,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 93.21,
+    "p95Millis" : 95.5442,
+    "p99Millis" : 96.713
+  }, {
+    "seconds" : 10.0815437,
+    "operations" : 112,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 93.0696,
+    "p95Millis" : 95.2695,
+    "p99Millis" : 98.5928
+  } ],
+  "summary" : {
+    "p95LatencyMs" : {
+      "spreadMaxMinusMin" : 0.8751000000000033,
+      "median" : 94.9221,
+      "min" : 94.6691,
+      "max" : 95.5442
+    },
+    "throughputOpsPerSecond" : {
+      "spreadMaxMinusMin" : 0.3697378003802303,
+      "median" : 11.117306914191653,
+      "min" : 10.925735807086784,
+      "max" : 11.295473607467015
+    },
+    "p50LatencyMs" : {
+      "spreadMaxMinusMin" : 0.16339999999999577,
+      "median" : 93.0739,
+      "min" : 93.0466,
+      "max" : 93.21
+    },
+    "p99LatencyMs" : {
+      "spreadMaxMinusMin" : 3.480800000000002,
+      "median" : 95.4392,
+      "min" : 95.112,
+      "max" : 98.5928
+    }
+  }
+}

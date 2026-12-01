@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T18:14:43.747814068Z",
+  "scenario" : "write-only",
+  "endpoints" : [ "n1:7001", "n2:7002", "n3:7003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.044286707,
+    "operations" : 55,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 184.877506,
+    "p95Millis" : 190.200789,
+    "p99Millis" : 192.233527
+  }, {
+    "seconds" : 10.092021223,
+    "operations" : 60,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 182.78344,
+    "p95Millis" : 185.00728,
+    "p99Millis" : 188.770943
+  }, {
+    "seconds" : 10.04382301,
+    "operations" : 59,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 182.550857,
+    "p95Millis" : 186.53244,
+    "p99Millis" : 187.679377
+  }, {
+    "seconds" : 10.019187624,
+    "operations" : 59,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 182.240191,
+    "p95Millis" : 184.087371,
+    "p99Millis" : 186.59419
+  }, {
+    "seconds" : 10.020608268,
+    "operations" : 59,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 182.115501,
+    "p95Millis" : 184.967636,
+    "p99Millis" : 185.094423
+  } ],
+  "summary" : {
+    "p50LatencyMs" : {
+      "min" : 182.115501,
+      "median" : 182.550857,
+      "spreadMaxMinusMin" : 2.7620050000000163,
+      "max" : 184.877506
+    },
+    "throughputOpsPerSecond" : {
+      "min" : 5.475749707708936,
+      "median" : 5.887866127689246,
+      "spreadMaxMinusMin" : 0.4695410000888547,
+      "max" : 5.945290707797791
+    },
+    "p95LatencyMs" : {
+      "min" : 184.087371,
+      "median" : 185.00728,
+      "spreadMaxMinusMin" : 6.113417999999996,
+      "max" : 190.200789
+    },
+    "p99LatencyMs" : {
+      "min" : 185.094423,
+      "median" : 187.679377,
+      "spreadMaxMinusMin" : 7.139104000000003,
+      "max" : 192.233527
+    }
+  }
+}

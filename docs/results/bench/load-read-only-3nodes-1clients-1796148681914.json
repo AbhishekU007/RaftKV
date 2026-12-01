@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T18:11:21.910949350Z",
+  "scenario" : "read-only",
+  "endpoints" : [ "n1:7001", "n2:7002", "n3:7003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.014646266,
+    "operations" : 333,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.984362,
+    "p95Millis" : 30.275592,
+    "p99Millis" : 34.224603
+  }, {
+    "seconds" : 10.004561119,
+    "operations" : 333,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.99519,
+    "p95Millis" : 30.281008,
+    "p99Millis" : 31.314453
+  }, {
+    "seconds" : 10.019261502,
+    "operations" : 332,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.997126,
+    "p95Millis" : 30.343197,
+    "p99Millis" : 35.286483
+  }, {
+    "seconds" : 10.004792703,
+    "operations" : 333,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.991034,
+    "p95Millis" : 30.163757,
+    "p99Millis" : 31.854477
+  }, {
+    "seconds" : 10.029791946,
+    "operations" : 333,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.990725,
+    "p95Millis" : 30.285051,
+    "p99Millis" : 35.007334
+  } ],
+  "summary" : {
+    "p99LatencyMs" : {
+      "spreadMaxMinusMin" : 3.9720299999999966,
+      "max" : 35.286483,
+      "min" : 31.314453,
+      "median" : 34.224603
+    },
+    "p50LatencyMs" : {
+      "spreadMaxMinusMin" : 0.012764000000000664,
+      "max" : 29.997126,
+      "min" : 29.984362,
+      "median" : 29.991034
+    },
+    "throughputOpsPerSecond" : {
+      "spreadMaxMinusMin" : 0.14864364786190265,
+      "max" : 33.284818398239224,
+      "min" : 33.13617475037732,
+      "median" : 33.25129926261541
+    },
+    "p95LatencyMs" : {
+      "spreadMaxMinusMin" : 0.1794399999999996,
+      "max" : 30.343197,
+      "min" : 30.163757,
+      "median" : 30.281008
+    }
+  }
+}
