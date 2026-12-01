@@ -55,6 +55,7 @@ public final class LinearizabilityChecker {
             if (!ids.add(operation.id())) {
                 throw new IllegalArgumentException("duplicate operation id: " + operation.id());
             }
+            if (operation.type() == Type.GET && operation.outcomeUnknown()) continue;
             byKey.computeIfAbsent(operation.key(), ignored -> new ArrayList<>()).add(operation);
         }
         Map<RequestIdentity, HistoryOperation> requestShapes = new HashMap<>();

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 import static io.raftkv.checker.LinearizabilityChecker.Outcome;
 import static io.raftkv.checker.LinearizabilityChecker.Limits;
@@ -123,6 +124,9 @@ final class LinearizabilityCheckerTest {
             assertTrue(checker.check(histories.get(i)).linearizable(),
                 "known-linearizable history " + (i + 1) + " was rejected: "
                     + histories.get(i));
+            assertTrue(checker.check(withRandomUnknownGets(histories.get(i), i + 17L))
+                    .linearizable(),
+                "unknown GETs changed accepted history " + (i + 1));
         }
     }
 
@@ -175,10 +179,36 @@ final class LinearizabilityCheckerTest {
         );
 
         assertEquals(20, histories.size());
+        int readWitnessesMadeUnknown = 0;
         for (int i = 0; i < histories.size(); i++) {
             assertFalse(checker.check(histories.get(i)).linearizable(),
                 "known-bad history " + (i + 1) + " was accepted: " + histories.get(i));
+            List<HistoryOperation> unknownReads =
+                withRandomUnknownGets(histories.get(i), i + 41L);
+            if (checker.check(unknownReads).linearizable()) {
+                readWitnessesMadeUnknown++;
+                assertTrue(checker.check(histories.get(i).stream()
+                    .filter(operation -> operation.type() != Type.GET).toList())
+                    .linearizable(),
+                    "history " + (i + 1) + " became valid without its read witness");
+            }
         }
+        assertTrue(readWitnessesMadeUnknown > 0,
+            "expected the open-ended GET model to drop a sole stale-read witness");
+    }
+
+    @Test
+    void unknownGetAddsNoConstraintButWriteOnlyViolationRemainsRejected() {
+        List<HistoryOperation> impossibleRead = h(
+            put("read-witness-write", "k", "written", 0, 1),
+            HistoryOperation.outcomeUnknown(
+                "read-witness", "reader", 0, Type.GET, "k", null, null, 2, 3));
+        List<HistoryOperation> impossibleWrites = h(
+            casWithClient("bad-cas-a", "writer", 1, null, "a", 0, 1, true, "a"),
+            casWithClient("bad-cas-b", "writer", 2, null, "b", 2, 3, true, "b"));
+
+        assertTrue(checker.check(impossibleRead).linearizable());
+        assertFalse(checker.check(impossibleWrites).linearizable());
     }
 
     @Test
@@ -311,6 +341,28 @@ final class LinearizabilityCheckerTest {
                                         boolean success, String result) {
         return HistoryOperation.completed(id, "client-" + id, 1, Type.CAS, key, expected,
             value, invoke, returned, Result.cas(success, result));
+    }
+
+    private static HistoryOperation casWithClient(String id, String clientId, long sequence,
+                                                   String expected, String value, long invoke,
+                                                   long returned, boolean success,
+                                                   String result) {
+        return HistoryOperation.completed(id, clientId, sequence, Type.CAS, "k", expected,
+            value, invoke, returned, Result.cas(success, result));
+    }
+
+    private static List<HistoryOperation> withRandomUnknownGets(
+        List<HistoryOperation> history, long seed) {
+        Random random = new Random(seed);
+        return history.stream().map(operation -> {
+            if (operation.type() == Type.GET && !operation.outcomeUnknown()
+                && random.nextBoolean()) {
+                return HistoryOperation.outcomeUnknown(operation.id(), operation.clientId(),
+                    operation.sequence(), Type.GET, operation.key(), null, null,
+                    operation.invokeTime(), operation.returnTime());
+            }
+            return operation;
+        }).toList();
     }
 
     private static HistoryOperation unknownPut(String id, String key, String value,
