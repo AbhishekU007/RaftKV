@@ -1,0 +1,28 @@
+services:
+  n1:
+    networks:
+      default:
+        aliases:
+          - n1
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=64m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -XX:HeapBaseMinAddress=4g -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
+    cap_add:
+      - NET_ADMIN
+  n2:
+    networks:
+      default:
+        aliases:
+          - n2
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=64m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -XX:HeapBaseMinAddress=4g -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
+    cap_add:
+      - NET_ADMIN
+  n3:
+    networks:
+      default:
+        aliases:
+          - n3
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=64m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -XX:HeapBaseMinAddress=4g -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
+    cap_add:
+      - NET_ADMIN

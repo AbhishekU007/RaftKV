@@ -2,9 +2,12 @@ package io.raftkv.checker;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.raftkv.checker.LinearizabilityChecker.Outcome;
+import static io.raftkv.checker.LinearizabilityChecker.Limits;
 import static io.raftkv.checker.HistoryOperation.Result;
 import static io.raftkv.checker.HistoryOperation.Type;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -233,6 +236,47 @@ final class LinearizabilityCheckerTest {
         assertTrue(result.linearizable());
         assertEquals(2, result.keyPartitions());
         assertEquals(2, result.operationCount());
+    }
+
+    @Test
+    void reportsInconclusiveWhenTheSearchBudgetIsExhausted() {
+        List<HistoryOperation> history = h(
+            put("budget-write", "k", "written", 0, 1),
+            get("budget-stale-read", "k", 2, 3, null));
+
+        LinearizabilityChecker.CheckResult result = checker.check(history,
+            new Limits(100, 1, Duration.ofSeconds(1)));
+
+        assertEquals(Outcome.INCONCLUSIVE, result.outcome());
+        assertFalse(result.linearizable());
+        assertFalse(result.conclusive());
+        assertEquals(1, result.exploredStates());
+    }
+
+    @Test
+    void reportsInconclusiveWhenHistoryExceedsPerKeyOperationLimit() {
+        List<HistoryOperation> history = h(
+            put("limited-write", "k", "written", 0, 1),
+            get("limited-read", "k", 2, 3, "written"));
+
+        LinearizabilityChecker.CheckResult result = checker.check(history,
+            new Limits(1, 100, Duration.ofSeconds(1)));
+
+        assertEquals(Outcome.INCONCLUSIVE, result.outcome());
+        assertEquals(2, result.operationCount());
+        assertEquals(1, result.keyPartitions());
+        assertEquals(0, result.exploredStates());
+    }
+
+    @Test
+    void reportsInconclusiveWhenWallClockBudgetExpires() {
+        List<HistoryOperation> history = h(put("timed-write", "k", "written", 0, 1));
+
+        LinearizabilityChecker.CheckResult result = checker.check(history,
+            new Limits(10, 100, Duration.ofNanos(1)));
+
+        assertEquals(Outcome.INCONCLUSIVE, result.outcome());
+        assertFalse(result.conclusive());
     }
 
     private static List<HistoryOperation> h(HistoryOperation... operations) {

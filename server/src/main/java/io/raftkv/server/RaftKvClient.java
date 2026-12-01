@@ -2,9 +2,12 @@ package io.raftkv.server;
 
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.ClientCalls;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -66,21 +69,55 @@ public final class RaftKvClient implements AutoCloseable {
     public ClientResponse execute(ClientRequest request) {
         List<String> order = new ArrayList<>(targets.keySet());
         String preferred = order.get(0);
-        RuntimeException lastFailure = null;
+        Throwable lastFailure = null;
         String lastResponse = "none";
+        boolean outcomeUnknown = false;
+        ClientCallFailure.Category unknownCause = ClientCallFailure.Category.OTHER;
+        ClientCallFailure.Category definiteCause = ClientCallFailure.Category.OTHER;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             if (!targets.containsKey(preferred)) preferred = order.get(attempt % order.size());
+            final byte[] encodedRequest;
+            try {
+                encodedRequest = ClientGrpcService.encodeRequest(request);
+            } catch (IOException error) {
+                throw new ClientCallFailure("Could not encode Raft request",
+                    ClientCallFailure.Category.OTHER, false, error);
+            }
             try {
                 byte[] response = ClientCalls.blockingUnaryCall(
                     channels.get(preferred), ClientGrpcService.EXECUTE,
                     io.grpc.CallOptions.DEFAULT.withDeadlineAfter(
                         callTimeout.toNanos(), TimeUnit.NANOSECONDS),
-                    ClientGrpcService.encodeRequest(request));
-                ClientResponse decoded = ClientGrpcService.decodeResponse(response);
+                    encodedRequest);
+                final ClientResponse decoded;
+                try {
+                    decoded = ClientGrpcService.decodeResponse(response);
+                } catch (IOException error) {
+                    outcomeUnknown = true;
+                    unknownCause = ClientCallFailure.Category.OTHER;
+                    lastFailure = error;
+                    preferred = order.get((attempt + 1) % order.size());
+                    pauseBeforeRetry(attempt);
+                    continue;
+                }
                 lastResponse = decoded.status() + "/leader=" + decoded.leaderId();
                 if (decoded.status() == ClientResponse.Status.OK
                     || decoded.status() == ClientResponse.Status.INVALID_ARGUMENT) {
                     return decoded;
+                }
+                switch (decoded.status()) {
+                    case TIMEOUT -> {
+                        outcomeUnknown = true;
+                        unknownCause = ClientCallFailure.Category.TIMEOUT;
+                    }
+                    case NOT_LEADER -> {
+                        if (!outcomeUnknown) definiteCause = ClientCallFailure.Category.NOT_LEADER;
+                    }
+                    case UNAVAILABLE -> {
+                        if (!outcomeUnknown) definiteCause = ClientCallFailure.Category.OTHER;
+                    }
+                    case OK, INVALID_ARGUMENT -> throw new IllegalStateException(
+                        "Handled terminal client status in retry path");
                 }
                 if (decoded.status() == ClientResponse.Status.NOT_LEADER
                     && decoded.leaderId() != null && targets.containsKey(decoded.leaderId())) {
@@ -88,21 +125,52 @@ public final class RaftKvClient implements AutoCloseable {
                 } else {
                     preferred = order.get((attempt + 1) % order.size());
                 }
-            } catch (IOException | io.grpc.StatusRuntimeException error) {
-                lastFailure = new IllegalStateException("gRPC request failed at " + preferred, error);
+            } catch (StatusRuntimeException error) {
+                lastFailure = error;
+                Status.Code code = error.getStatus().getCode();
+                if (code == Status.Code.DEADLINE_EXCEEDED) {
+                    outcomeUnknown = true;
+                    unknownCause = ClientCallFailure.Category.TIMEOUT;
+                } else if (isConnectionRefused(error)) {
+                    if (!outcomeUnknown) {
+                        definiteCause = ClientCallFailure.Category.CONNECTION_REFUSED;
+                    }
+                } else if (code == Status.Code.INVALID_ARGUMENT) {
+                    if (!outcomeUnknown) definiteCause = ClientCallFailure.Category.OTHER;
+                } else {
+                    outcomeUnknown = true;
+                    unknownCause = ClientCallFailure.Category.OTHER;
+                }
                 preferred = order.get((attempt + 1) % order.size());
             }
             if (attempt + 1 < maxAttempts) {
-                try {
-                    TimeUnit.MILLISECONDS.sleep(Math.min(25L << Math.min(attempt, 4), 400));
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while retrying Raft request", interrupted);
-                }
+                pauseBeforeRetry(attempt);
             }
         }
-        throw new IllegalStateException("Raft cluster remained unavailable after "
-            + maxAttempts + " attempts; lastResponse=" + lastResponse, lastFailure);
+        ClientCallFailure.Category category = outcomeUnknown ? unknownCause : definiteCause;
+        throw new ClientCallFailure("Raft cluster remained unavailable after " + maxAttempts
+            + " attempts; lastResponse=" + lastResponse, category, outcomeUnknown, lastFailure);
+    }
+
+    private static boolean isConnectionRefused(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ConnectException
+                && cause.getMessage() != null
+                && cause.getMessage().toLowerCase(java.util.Locale.ROOT)
+                    .contains("connection refused")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void pauseBeforeRetry(int attempt) {
+        try {
+            TimeUnit.MILLISECONDS.sleep(Math.min(25L << Math.min(attempt, 4), 400));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while retrying Raft request", interrupted);
+        }
     }
 
     @Override

@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -244,12 +245,18 @@ public final class ElectionSimulation {
             if (!call.finished) finishUnknown(call);
         }
         LinearizabilityChecker.CheckResult historyResult =
-            new LinearizabilityChecker().check(clientHistory);
-        clientHistoryChecked = true;
-        if (!historyResult.linearizable()) clientHistoryViolations++;
-        if (!historyResult.linearizable() && mutation == SimulationMutation.NONE) {
-            throw new AssertionError("seed=" + seed + " produced non-linearizable history: "
-                + clientHistory);
+            new LinearizabilityChecker().check(clientHistory,
+                new LinearizabilityChecker.Limits(4096, 25_000, Duration.ofSeconds(10)));
+        clientHistoryChecked = historyResult.conclusive();
+        if (historyResult.outcome() == LinearizabilityChecker.Outcome.NON_LINEARIZABLE) {
+            clientHistoryViolations++;
+        }
+        if (historyResult.outcome() != LinearizabilityChecker.Outcome.LINEARIZABLE
+            && mutation == SimulationMutation.NONE) {
+            throw new AssertionError("seed=" + seed + " history check was "
+                + historyResult.outcome() + " (operations=" + historyResult.operationCount()
+                + ", keyPartitions=" + historyResult.keyPartitions()
+                + ", exploredStates=" + historyResult.exploredStates() + ")");
         }
         return workloadCoverage();
     }

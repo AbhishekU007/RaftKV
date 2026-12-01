@@ -1,6 +1,7 @@
 package io.raftkv.checker;
 
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -15,11 +16,38 @@ import static io.raftkv.checker.HistoryOperation.Type;
 
 /** Memoized Wing-Gong/Lowe search specialized for independent KV registers. */
 public final class LinearizabilityChecker {
+    public enum Outcome { LINEARIZABLE, NON_LINEARIZABLE, INCONCLUSIVE }
+
+    public record Limits(int maxOperationsPerKey, long maxExploredStates, Duration timeLimit) {
+        public Limits {
+            if (maxOperationsPerKey < 1 || maxExploredStates < 1) {
+                throw new IllegalArgumentException("checker limits must be positive");
+            }
+            Objects.requireNonNull(timeLimit, "timeLimit");
+            if (timeLimit.isZero() || timeLimit.isNegative()) {
+                throw new IllegalArgumentException("timeLimit must be positive");
+            }
+        }
+
+        public static Limits defaults() {
+            return new Limits(4096, 5000, Duration.ofSeconds(10));
+        }
+    }
+
     public record CheckResult(
-        boolean linearizable, int operationCount, int keyPartitions, long exploredStates) {}
+        Outcome outcome, int operationCount, int keyPartitions, long exploredStates) {
+        public boolean linearizable() { return outcome == Outcome.LINEARIZABLE; }
+        public boolean conclusive() { return outcome != Outcome.INCONCLUSIVE; }
+    }
 
     public CheckResult check(List<HistoryOperation> history) {
+        return check(history, Limits.defaults());
+    }
+
+    public CheckResult check(List<HistoryOperation> history, Limits limits) {
         Objects.requireNonNull(history, "history");
+        Objects.requireNonNull(limits, "limits");
+        long deadlineNanos = System.nanoTime() + limits.timeLimit().toNanos();
         Set<String> ids = new HashSet<>();
         Map<String, List<HistoryOperation>> byKey = new TreeMap<>();
         for (HistoryOperation operation : history) {
@@ -43,33 +71,75 @@ public final class LinearizabilityChecker {
             }
         }
 
-        long explored = 0;
+        Search.SearchBudget budget =
+            new Search.SearchBudget(limits.maxExploredStates(), deadlineNanos);
         for (List<HistoryOperation> operations : byKey.values()) {
-            Search search = new Search(operations);
-            if (!search.isLinearizable()) {
-                return new CheckResult(false, history.size(), byKey.size(),
-                    explored + search.exploredStates);
+            if (operations.size() > limits.maxOperationsPerKey()) {
+                return new CheckResult(Outcome.INCONCLUSIVE, history.size(), byKey.size(),
+                    budget.exploredStates);
             }
-            explored += search.exploredStates;
+            try {
+                Search search = new Search(operations, budget);
+                if (!search.isLinearizable()) {
+                    return new CheckResult(Outcome.NON_LINEARIZABLE, history.size(),
+                        byKey.size(), budget.exploredStates);
+                }
+            } catch (Search.BudgetExceeded ignored) {
+                return new CheckResult(Outcome.INCONCLUSIVE, history.size(), byKey.size(),
+                    budget.exploredStates);
+            }
         }
-        return new CheckResult(true, history.size(), byKey.size(), explored);
+        return new CheckResult(Outcome.LINEARIZABLE, history.size(), byKey.size(),
+            budget.exploredStates);
     }
 
     private static final class Search {
         private final List<HistoryOperation> operations;
         private final BigInteger[] realTimePredecessors;
         private final Map<SearchState, Boolean> memo = new HashMap<>();
-        private long exploredStates;
+        private final SearchBudget budget;
 
-        private Search(List<HistoryOperation> input) {
+        private static final class SearchBudget {
+            private final long maxExploredStates;
+            private final long deadlineNanos;
+            private long exploredStates;
+
+            private SearchBudget(long maxExploredStates, long deadlineNanos) {
+                this.maxExploredStates = maxExploredStates;
+                this.deadlineNanos = deadlineNanos;
+            }
+
+            private void checkTime() {
+                if (System.nanoTime() - deadlineNanos >= 0) throw BudgetExceeded.INSTANCE;
+            }
+
+            private void visit() {
+                checkTime();
+                if (exploredStates >= maxExploredStates) throw BudgetExceeded.INSTANCE;
+                exploredStates++;
+            }
+        }
+
+        private static final class BudgetExceeded extends RuntimeException {
+            private static final BudgetExceeded INSTANCE = new BudgetExceeded();
+
+            private BudgetExceeded() {
+                super(null, null, false, false);
+            }
+        }
+
+        private Search(List<HistoryOperation> input, SearchBudget budget) {
+            this.budget = budget;
             operations = input.stream()
                 .sorted(Comparator.comparingLong(HistoryOperation::invokeTime)
                     .thenComparing(HistoryOperation::id))
                 .toList();
             realTimePredecessors = new BigInteger[operations.size()];
             for (int i = 0; i < operations.size(); i++) {
+                budget.checkTime();
                 BigInteger predecessors = BigInteger.ZERO;
                 for (int j = 0; j < operations.size(); j++) {
+                    if ((j & 63) == 0) budget.checkTime();
                     Long completedAt = operations.get(j).returnTime();
                     if (i != j && completedAt != null
                         && completedAt <= operations.get(i).invokeTime()) {
@@ -86,11 +156,12 @@ public final class LinearizabilityChecker {
 
         private boolean search(BigInteger completed, String value,
                                Map<RequestIdentity, HistoryOperation.Result> dedupe) {
+            budget.checkTime();
             if (completed.bitCount() == operations.size()) return true;
             SearchState state = new SearchState(completed, value, dedupe);
             Boolean previous = memo.get(state);
             if (previous != null) return previous;
-            exploredStates++;
+            budget.visit();
 
             for (int i = 0; i < operations.size(); i++) {
                 if (completed.testBit(i)
