@@ -77,3 +77,21 @@ outcome-unknown calls, including the 1,500 isolated-leader write probes. The 5,0
 report contains 917,047 recorded operations and 20,183 outcome-unknown calls, including
 the 15,000 isolated-leader write probes. See the baseline report links above and their
 operation-history CSVs.
+
+## Phase 6 Local-Read Chaos Mutation Scope
+
+The random 5-minute chaos workload alone did **not** detect the `local-read`
+mutation. The FAIL result and one checker violation came from the deterministic
+three-operation failover/read probe, which observed the old value after the
+majority had committed a newer value. The full random workload was recorded
+(827 completed/unknown operations; 829 total operations including 2 definite
+failures) but was excluded from the checker invocation. Do not describe this
+run as a random-workload detection. See the full
+[local-read report](./phase6-chaos-mutated-local-read.md).
+
+The previous unbounded attempt to check those 827 operations exhausted the
+256 MiB harness heap. The checker now returns `INCONCLUSIVE` after its configured
+per-key operation, explored-state, or time budget; it never equates exhaustion
+with either a pass or a proven violation. State, per-key operation, and
+wall-clock exhaustion are covered by
+[LinearizabilityCheckerTest.java](../../checker/src/test/java/io/raftkv/checker/LinearizabilityCheckerTest.java).

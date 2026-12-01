@@ -1,0 +1,45 @@
+# Phase 6 Chaos Run
+
+- Started: 2026-11-30T21:40:03.329607100Z
+- Requested duration: 15m
+- Mutation: none
+- Actual chaos duration: 900011 ms
+- Seed: 90440306281302
+- Nodes: 3 (n1, n2, n3); concurrent clients: 4; keys: 8
+- Acknowledged writes: 858
+- Minimum acknowledged writes required: 450
+- Client operations: 2424 total (1484 completed, 915 unknown, 25 definitely failed)
+- Unknown outcomes: 915 (37.75% of attempted operations)
+- Unknown outcomes by cause:
+  - TIMEOUT: 16
+  - CONNECTION_REFUSED: 0
+  - NOT_LEADER: 0
+  - OTHER: 899
+- Definitely failed operations by cause:
+  - TIMEOUT: 0
+  - CONNECTION_REFUSED: 11
+  - NOT_LEADER: 14
+  - OTHER: 0
+- Final post-heal reads: 8/8 passed
+- Acknowledged writes lost: 0 (history checker and post-heal reads)
+- Linearizability-checker inputs: 2399 completed/unknown operations; definite failures were excluded because they were known not to apply.
+- Linearizability: PASS; histories checked: 1; violations: 0; partitions: 8; explored states: 2405
+- Nemesis events: 614 completed, 615 recorded (1 incomplete; required completed minimum: 200)
+- Nodes restarted: 411
+- Nemesis action counts:
+  - KILL_RESTART: 102
+  - PAUSE_RESUME: 102
+  - PARTITION_HEAL: 103
+  - LATENCY: 102
+  - PACKET_LOSS: 102
+  - RESTART_ALL: 103
+- Operation counts:
+  - CAS: 461
+  - GET: 1055
+  - PUT: 908
+- Acceptance failures:
+  - none
+- Events recorded: 615 (614 completed, 1 incomplete)
+- Result: PASS
+- History CSV: [phase6-chaos-15m-outcome-breakdown-rerun-history.csv](./phase6-chaos-15m-outcome-breakdown-rerun-history.csv)
+- Nemesis CSV: [phase6-chaos-15m-outcome-breakdown-rerun-events.csv](./phase6-chaos-15m-outcome-breakdown-rerun-events.csv)
