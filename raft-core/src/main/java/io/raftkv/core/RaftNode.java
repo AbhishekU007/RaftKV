@@ -98,6 +98,16 @@ public final class RaftNode {
     public List<LogEntry> log() { return storage.log(); }
     public long commitIndex() { return commitIndex; }
     public long lastApplied() { return lastApplied; }
+    public Map<String, Long> replicationLagEntries() {
+        long lastIndex = storage.lastLogIndex();
+        Map<String, Long> lag = new HashMap<>();
+        for (String peer : peers) {
+            if (!peer.equals(nodeId)) {
+                lag.put(peer, Math.max(0, lastIndex - matchIndex.getOrDefault(peer, 0L)));
+            }
+        }
+        return Map.copyOf(lag);
+    }
 
     /** Starts a quorum-confirmed ReadIndex round; results are polled on the node's owner thread. */
     public long beginReadIndex() {

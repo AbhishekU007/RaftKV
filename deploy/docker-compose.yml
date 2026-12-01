@@ -6,10 +6,19 @@ services:
     environment:
       RAFT_NODE_ID: n1
       RAFT_PORT: "7001"
+      RAFT_HTTP_PORT: "8001"
+      RAFT_EVENTS_PORT: "9001"
+      RAFTKV_ENABLE_ADMIN: "${RAFTKV_ENABLE_ADMIN:-false}"
       RAFT_DATA_DIR: /data
-      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
+      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+    networks:
+      default:
+        ipv4_address: 172.30.0.11
     ports:
-      - "7001:7001"
+      - "${RAFTKV_N1_GRPC_HOST_PORT:-7001}:7001"
+      - "127.0.0.1:${RAFTKV_N1_HTTP_HOST_PORT:-8001}:8001"
+      - "127.0.0.1:${RAFTKV_N1_EVENTS_HOST_PORT:-9001}:9001"
     volumes:
       - raft-n1:/data
     restart: unless-stopped
@@ -21,10 +30,19 @@ services:
     environment:
       RAFT_NODE_ID: n2
       RAFT_PORT: "7002"
+      RAFT_HTTP_PORT: "8002"
+      RAFT_EVENTS_PORT: "9002"
+      RAFTKV_ENABLE_ADMIN: "${RAFTKV_ENABLE_ADMIN:-false}"
       RAFT_DATA_DIR: /data
-      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
+      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+    networks:
+      default:
+        ipv4_address: 172.30.0.12
     ports:
-      - "7002:7002"
+      - "${RAFTKV_N2_GRPC_HOST_PORT:-7002}:7002"
+      - "127.0.0.1:${RAFTKV_N2_HTTP_HOST_PORT:-8002}:8002"
+      - "127.0.0.1:${RAFTKV_N2_EVENTS_HOST_PORT:-9002}:9002"
     volumes:
       - raft-n2:/data
     restart: unless-stopped
@@ -36,10 +54,19 @@ services:
     environment:
       RAFT_NODE_ID: n3
       RAFT_PORT: "7003"
+      RAFT_HTTP_PORT: "8003"
+      RAFT_EVENTS_PORT: "9003"
+      RAFTKV_ENABLE_ADMIN: "${RAFTKV_ENABLE_ADMIN:-false}"
       RAFT_DATA_DIR: /data
-      RAFT_PEERS: "n1=n1:7001,n2=n2:7002,n3=n3:7003"
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
+      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+    networks:
+      default:
+        ipv4_address: 172.30.0.13
     ports:
-      - "7003:7003"
+      - "${RAFTKV_N3_GRPC_HOST_PORT:-7003}:7003"
+      - "127.0.0.1:${RAFTKV_N3_HTTP_HOST_PORT:-8003}:8003"
+      - "127.0.0.1:${RAFTKV_N3_EVENTS_HOST_PORT:-9003}:9003"
     volumes:
       - raft-n3:/data
     restart: unless-stopped
@@ -48,3 +75,9 @@ volumes:
   raft-n1:
   raft-n2:
   raft-n3:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

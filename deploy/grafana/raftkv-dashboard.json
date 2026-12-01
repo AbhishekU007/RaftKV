@@ -1,0 +1,266 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "panels": [
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "targets": [
+        {
+          "expr": "raft_role",
+          "legendFormat": "{{node_id}} role code",
+          "refId": "A"
+        },
+        {
+          "expr": "raft_term",
+          "legendFormat": "{{node_id}} term",
+          "refId": "B"
+        }
+      ],
+      "title": "Raft role and term",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "targets": [
+        {
+          "expr": "raft_commit_index",
+          "legendFormat": "{{node_id}} committed",
+          "refId": "A"
+        },
+        {
+          "expr": "raft_last_applied",
+          "legendFormat": "{{node_id}} applied",
+          "refId": "B"
+        }
+      ],
+      "title": "Commit and apply indexes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 7
+      },
+      "id": 3,
+      "targets": [
+        {
+          "expr": "raft_replication_lag_entries",
+          "legendFormat": "{{node_id}} → {{follower}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Follower replication lag",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 35
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 7
+      },
+      "id": 4,
+      "targets": [
+        {
+          "expr": "rate(raft_elections_total[5m])",
+          "legendFormat": "{{node_id}} elections/s",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(raft_leader_changes_total[5m])",
+          "legendFormat": "{{node_id}} leader changes/s",
+          "refId": "B"
+        }
+      ],
+      "title": "Election and leadership changes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "id": 5,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, node_id) (rate(raft_append_entries_latency_seconds_bucket[5m])))",
+          "legendFormat": "{{node_id}} p95",
+          "refId": "A"
+        }
+      ],
+      "title": "AppendEntries latency (p95)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "id": 6,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, node_id) (rate(wal_fsync_latency_seconds_bucket[5m])))",
+          "legendFormat": "{{node_id}} p95",
+          "refId": "A"
+        }
+      ],
+      "title": "WAL fsync latency (p95)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 21
+      },
+      "id": 7,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, node_id, op) (rate(client_request_latency_seconds_bucket[5m])))",
+          "legendFormat": "{{node_id}} {{op}} p95",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (node_id, op, status) (rate(client_requests_total[5m]))",
+          "legendFormat": "{{node_id}} {{op}} {{status}}/s",
+          "refId": "B"
+        }
+      ],
+      "title": "Client latency and request rate",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": [
+    "raftkv",
+    "raft"
+  ],
+  "templating": {
+    "list": [
+      {
+        "hide": 0,
+        "name": "DS_PROMETHEUS",
+        "query": "prometheus",
+        "type": "datasource"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "RaftKV",
+  "uid": "raftkv-observability",
+  "version": 1
+}

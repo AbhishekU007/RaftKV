@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import java.util.zip.CRC32;
 
 /** Length-prefixed, CRC32-protected write-ahead log for term, vote, and log. */
@@ -47,6 +48,7 @@ public final class WalStorage implements Storage, AutoCloseable {
     private final Path snapshotTempPath;
     private final Path compactedWalPath;
     private final Consumer<SnapshotStep> snapshotStepHook;
+    private final LongConsumer fsyncObserver;
     private long term;
     private String votedFor;
     private List<LogEntry> log = new ArrayList<>();
@@ -54,11 +56,16 @@ public final class WalStorage implements Storage, AutoCloseable {
     private long logStartIndex = 1;
 
     public WalStorage(Path directory) throws IOException {
-        this(directory, ignored -> { });
+        this(directory, ignored -> { }, ignored -> { });
     }
 
     public WalStorage(Path directory, Consumer<SnapshotStep> snapshotStepHook)
         throws IOException {
+        this(directory, snapshotStepHook, ignored -> { });
+    }
+
+    public WalStorage(Path directory, Consumer<SnapshotStep> snapshotStepHook,
+                      LongConsumer fsyncObserver) throws IOException {
         boolean directoryCreated = !Files.exists(directory);
         Files.createDirectories(directory);
         if (directoryCreated) {
@@ -71,6 +78,7 @@ public final class WalStorage implements Storage, AutoCloseable {
         this.snapshotTempPath = directory.resolve("raft.snapshot.tmp");
         this.compactedWalPath = directory.resolve("raft.wal.compact");
         this.snapshotStepHook = Objects.requireNonNull(snapshotStepHook);
+        this.fsyncObserver = Objects.requireNonNull(fsyncObserver);
         if (!Files.exists(walPath)) {
             Files.createFile(walPath);
             fsyncDirectory(directory);
@@ -336,7 +344,7 @@ public final class WalStorage implements Storage, AutoCloseable {
             if (!log.isEmpty()) {
                 writeRecord(channel, RECORD_LOG_APPEND, output -> writeEntries(output, log));
             }
-            channel.force(true);
+            forceWal(channel);
             snapshotStepHook.accept(SnapshotStep.COMPACTED_WAL_FSYNCED);
         } catch (IOException error) {
             throw new IllegalStateException("Could not write compacted WAL", error);
@@ -427,10 +435,16 @@ public final class WalStorage implements Storage, AutoCloseable {
         try (FileChannel channel = FileChannel.open(walPath,
             StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
             writeRecord(channel, type, writer);
-            channel.force(true);
+            forceWal(channel);
         } catch (IOException e) {
             throw new IllegalStateException("WAL append failed", e);
         }
+    }
+
+    private void forceWal(FileChannel channel) throws IOException {
+        long started = System.nanoTime();
+        channel.force(true);
+        fsyncObserver.accept(System.nanoTime() - started);
     }
 
     private static void writeRecord(FileChannel channel, int type, PayloadWriter writer)

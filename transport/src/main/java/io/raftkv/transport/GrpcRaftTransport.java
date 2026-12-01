@@ -26,8 +26,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** gRPC transport for Raft messages. All received messages are handed to the node owner. */
 public final class GrpcRaftTransport implements Transport, AutoCloseable {
@@ -44,13 +48,23 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
     private final Map<String, ManagedChannel> channels = new HashMap<>();
     private final Set<String> blockedPeers = ConcurrentHashMap.newKeySet();
     private final Consumer<Throwable> errorHandler;
+    private final LongConsumer appendEntriesLatencyObserver;
     private volatile Consumer<Received> receiver = message -> {
         throw new IllegalStateException("Raft transport receiver is not installed");
     };
+    private volatile long latencyMillis;
+    private volatile double packetLossPercent;
 
     public GrpcRaftTransport(Map<String, String> peerTargets,
                              Consumer<Throwable> errorHandler) {
+        this(peerTargets, errorHandler, ignored -> { });
+    }
+
+    public GrpcRaftTransport(Map<String, String> peerTargets,
+                             Consumer<Throwable> errorHandler,
+                             LongConsumer appendEntriesLatencyObserver) {
         this.errorHandler = Objects.requireNonNull(errorHandler);
+        this.appendEntriesLatencyObserver = Objects.requireNonNull(appendEntriesLatencyObserver);
         peerTargets.forEach((peer, target) -> channels.put(peer,
             ManagedChannelBuilder.forTarget(target).usePlaintext().build()));
     }
@@ -62,6 +76,19 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
     public void setPeerBlocked(String peer, boolean blocked) {
         if (blocked) blockedPeers.add(peer);
         else blockedPeers.remove(peer);
+    }
+
+    public Set<String> blockedPeers() {
+        return Set.copyOf(blockedPeers);
+    }
+
+    public void setFaultProfile(long latencyMillis, double packetLossPercent) {
+        if (latencyMillis < 0 || !Double.isFinite(packetLossPercent)
+            || packetLossPercent < 0 || packetLossPercent > 100) {
+            throw new IllegalArgumentException("Invalid transport fault profile");
+        }
+        this.latencyMillis = latencyMillis;
+        this.packetLossPercent = packetLossPercent;
     }
 
     public BindableService raftService() {
@@ -89,6 +116,17 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
 
     @Override
     public void send(String from, String to, Object message) {
+        if (ThreadLocalRandom.current().nextDouble(100) < packetLossPercent) return;
+        long started = System.nanoTime();
+        long delay = latencyMillis;
+        Runnable send = () -> sendNow(from, to, message, started,
+            message instanceof MessageTypes.AppendEntries);
+        if (delay == 0) send.run();
+        else CompletableFuture.delayedExecutor(delay, TimeUnit.MILLISECONDS).execute(send);
+    }
+
+    private void sendNow(String from, String to, Object message, long started,
+                         boolean appendEntries) {
         if (blockedPeers.contains(to)) return;
         ManagedChannel channel = channels.get(to);
         if (channel == null) {
@@ -99,11 +137,25 @@ public final class GrpcRaftTransport implements Transport, AutoCloseable {
             ClientCalls.asyncUnaryCall(channel.newCall(DELIVER,
                 io.grpc.CallOptions.DEFAULT.withDeadlineAfter(1, TimeUnit.SECONDS)),
                 encode(from, message), new StreamObserver<>() {
+                    private final AtomicBoolean recorded = new AtomicBoolean();
+
                     @Override public void onNext(byte[] ignored) { }
-                    @Override public void onError(Throwable error) { errorHandler.accept(error); }
-                    @Override public void onCompleted() { }
+                    @Override public void onError(Throwable error) {
+                        recordLatency();
+                        errorHandler.accept(error);
+                    }
+                    @Override public void onCompleted() { recordLatency(); }
+
+                    private void recordLatency() {
+                        if (appendEntries && recorded.compareAndSet(false, true)) {
+                            appendEntriesLatencyObserver.accept(System.nanoTime() - started);
+                        }
+                    }
                 });
         } catch (IOException | RuntimeException error) {
+            if (appendEntries) {
+                appendEntriesLatencyObserver.accept(System.nanoTime() - started);
+            }
             errorHandler.accept(error);
         }
     }

@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -26,15 +27,21 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** Owns one Raft node and serializes every core event on a single event-loop thread. */
 public final class RaftNodeHost implements AutoCloseable {
+    private static final int MAX_DASHBOARD_LOG_ITEMS = 200;
     private final String nodeId;
     private final WalStorage storage;
     private final GrpcRaftTransport transport;
     private final ScheduledThreadPoolExecutor owner;
     private final long requestTimeoutMillis;
+    private final boolean localReadMutation;
+    private final Set<String> peerIds;
+    private final RaftMetrics metrics;
     private final List<PendingWrite> writes = new ArrayList<>();
     private final List<PendingRead> reads = new ArrayList<>();
     private volatile RaftNode node;
     private volatile KvStateMachine stateMachine;
+    private volatile NodeSnapshot snapshot;
+    private volatile boolean paused;
     private volatile String ownerThreadName;
     private volatile Thread ownerThread;
     private Server server;
@@ -46,20 +53,54 @@ public final class RaftNodeHost implements AutoCloseable {
 
     public RaftNodeHost(String nodeId, Map<String, String> peerTargets, Path dataDirectory,
                         Duration requestTimeout) throws IOException {
+        this(nodeId, peerTargets, dataDirectory, requestTimeout, new RaftMetrics());
+    }
+
+    public RaftNodeHost(String nodeId, Map<String, String> peerTargets, Path dataDirectory,
+                        Duration requestTimeout, RaftMetrics metrics) throws IOException {
         this.nodeId = Objects.requireNonNull(nodeId);
+        this.peerIds = Set.copyOf(peerTargets.keySet());
+        this.metrics = Objects.requireNonNull(metrics);
+        Map<String, String> nodeLabels = Map.of("node_id", nodeId);
+        metrics.initializeCounter("raft_elections_total", nodeLabels);
+        metrics.initializeCounter("raft_leader_changes_total", nodeLabels);
+        metrics.initializeHistogram("raft_append_entries_latency_seconds", nodeLabels);
+        metrics.initializeHistogram("wal_fsync_latency_seconds", nodeLabels);
+        for (ClientRequest.Operation operation : ClientRequest.Operation.values()) {
+            Map<String, String> operationLabels = Map.of(
+                "node_id", nodeId, "op", operation.name());
+            metrics.initializeHistogram("client_request_latency_seconds", operationLabels);
+            for (ClientResponse.Status status : ClientResponse.Status.values()) {
+                metrics.initializeCounter("client_requests_total",
+                    Map.of("node_id", nodeId, "op", operation.name(),
+                        "status", status.name()));
+            }
+        }
+        String mutation = System.getProperty("raftkv.mutation", "none");
+        if (!mutation.equals("none") && !mutation.equals("local-read")) {
+            throw new IllegalArgumentException("Unsupported raftkv.mutation value: " + mutation);
+        }
+        this.localReadMutation = mutation.equals("local-read");
         this.requestTimeoutMillis = Objects.requireNonNull(requestTimeout).toMillis();
         if (requestTimeoutMillis <= 0) {
             throw new IllegalArgumentException("Request timeout must be at least one millisecond");
         }
-        this.storage = new WalStorage(dataDirectory);
+        this.storage = new WalStorage(dataDirectory, ignored -> { },
+            elapsedNanos -> metrics.observeNanos("wal_fsync_latency_seconds",
+                Map.of("node_id", nodeId), elapsedNanos));
         this.owner = new ScheduledThreadPoolExecutor(1, runnable -> {
             Thread thread = new Thread(runnable, "raft-owner-" + nodeId);
             thread.setDaemon(false);
             return thread;
         });
         this.owner.setRemoveOnCancelPolicy(true);
-        this.transport = new GrpcRaftTransport(peerTargets, error ->
-            System.err.println("node=" + nodeId + " event=raft-transport-error error=" + error));
+        this.transport = new GrpcRaftTransport(peerTargets, error -> {
+            NodeSnapshot current = snapshot;
+            StructuredLog.emit(nodeId, current == null ? 0 : current.term(),
+                current == null ? "STARTING" : current.role(), "transport_error",
+                Map.of("error", error.toString()));
+        }, elapsedNanos -> metrics.observeNanos("raft_append_entries_latency_seconds",
+            Map.of("node_id", nodeId), elapsedNanos));
 
         CompletableFuture<Void> initialized = new CompletableFuture<>();
         owner.execute(() -> {
@@ -74,10 +115,12 @@ public final class RaftNodeHost implements AutoCloseable {
                 transport.setReceiver(received ->
                     owner.execute(() -> {
                         assertOwnerThread();
-                        node.onMessage(received.from(), received.message());
+                        if (!paused) node.onMessage(received.from(), received.message());
                     }));
                 owner.scheduleAtFixedRate(this::tick, 0, 10, TimeUnit.MILLISECONDS);
                 owner.scheduleAtFixedRate(this::completePending, 0, 5, TimeUnit.MILLISECONDS);
+                publishTelemetry();
+                owner.scheduleAtFixedRate(this::publishTelemetry, 0, 100, TimeUnit.MILLISECONDS);
                 initialized.complete(null);
             } catch (RuntimeException error) {
                 initialized.completeExceptionally(error);
@@ -107,6 +150,21 @@ public final class RaftNodeHost implements AutoCloseable {
 
     public CompletableFuture<ClientResponse> handle(ClientRequest request) {
         CompletableFuture<ClientResponse> response = new CompletableFuture<>();
+        long started = System.nanoTime();
+        response.whenComplete((result, error) -> {
+            String status = error == null && result != null
+                ? result.status().name() : "ERROR";
+            Map<String, String> labels = Map.of(
+                "node_id", nodeId, "op", request.operation().name(), "status", status);
+            metrics.increment("client_requests_total", labels);
+            metrics.observeNanos("client_request_latency_seconds",
+                Map.of("node_id", nodeId, "op", request.operation().name()),
+                System.nanoTime() - started);
+        });
+        if (paused) {
+            response.complete(response(ClientResponse.Status.UNAVAILABLE, null, null, false));
+            return response;
+        }
         try {
             owner.execute(() -> dispatch(request, response));
         } catch (java.util.concurrent.RejectedExecutionException closed) {
@@ -114,6 +172,30 @@ public final class RaftNodeHost implements AutoCloseable {
                 nodeId, null, null, null, false, 0, 0, 0, 0));
         }
         return response;
+    }
+
+    public NodeSnapshot snapshot() {
+        return snapshot;
+    }
+
+    public RaftMetrics metrics() {
+        return metrics;
+    }
+
+    public void setPaused(boolean value) {
+        paused = value;
+        NodeSnapshot current = snapshot;
+        StructuredLog.emit(nodeId, current.term(), current.role(),
+            value ? "node_paused" : "node_resumed", Map.of());
+    }
+
+    public void setPeerBlocked(String peer, boolean blocked) {
+        if (!peerIds.contains(peer)) throw new IllegalArgumentException("Unknown peer " + peer);
+        transport.setPeerBlocked(peer, blocked);
+    }
+
+    public void setTransportFaults(long latencyMillis, double packetLossPercent) {
+        transport.setFaultProfile(latencyMillis, packetLossPercent);
     }
 
     public String ownerThreadNameForTesting() {
@@ -132,6 +214,10 @@ public final class RaftNodeHost implements AutoCloseable {
 
     private void dispatch(ClientRequest request, CompletableFuture<ClientResponse> response) {
         assertOwnerThread();
+        if (paused) {
+            response.complete(response(ClientResponse.Status.UNAVAILABLE, null, null, false));
+            return;
+        }
         if (request.operation() == ClientRequest.Operation.STATUS) {
             response.complete(response(ClientResponse.Status.OK, null, null, false));
             return;
@@ -183,6 +269,11 @@ public final class RaftNodeHost implements AutoCloseable {
             response.complete(response(ClientResponse.Status.INVALID_ARGUMENT, null, null, false));
             return;
         }
+        if (localReadMutation) {
+            response.complete(response(ClientResponse.Status.OK,
+                stateMachine.get(request.key()), null, false));
+            return;
+        }
         if (node.role() != RaftNode.Role.LEADER) {
             response.complete(response(node.role() == RaftNode.Role.STOPPED
                 ? ClientResponse.Status.UNAVAILABLE : ClientResponse.Status.NOT_LEADER,
@@ -196,7 +287,7 @@ public final class RaftNodeHost implements AutoCloseable {
 
     private void completePending() {
         assertOwnerThread();
-        if (node == null) return;
+        if (node == null || paused) return;
         writes.removeIf(write -> {
             if (write.response().isDone()) return true;
             if (node.role() != RaftNode.Role.LEADER) {
@@ -278,7 +369,71 @@ public final class RaftNodeHost implements AutoCloseable {
 
     private void tick() {
         assertOwnerThread();
-        if (node != null) node.onTick();
+        if (node != null && !paused) node.onTick();
+    }
+
+    private void publishTelemetry() {
+        assertOwnerThread();
+        if (node == null) return;
+        List<io.raftkv.core.LogEntry> entries = node.log();
+        long snapshotIndex = storage.snapshot().lastIncludedIndex();
+        int firstEntry = Math.max(0, entries.size() - MAX_DASHBOARD_LOG_ITEMS);
+        List<NodeSnapshot.LogItem> log = new ArrayList<>(entries.size() - firstEntry);
+        for (int i = firstEntry; i < entries.size(); i++) {
+            long index = snapshotIndex + i + 1;
+            io.raftkv.core.LogEntry entry = entries.get(i);
+            log.add(new NodeSnapshot.LogItem(index, entry.term(), entry.command(),
+                index <= node.commitIndex(), index <= node.lastApplied()));
+        }
+        Map<String, Long> replicationLag = node.role() == RaftNode.Role.LEADER
+            ? node.replicationLagEntries() : Map.of();
+        NodeSnapshot current = new NodeSnapshot(nodeId, node.role().name(),
+            node.currentTerm(), node.leaderId(), node.commitIndex(), node.lastApplied(),
+            entries.size(), snapshotIndex, paused, log, stateMachine.data(),
+            replicationLag, transport.blockedPeers());
+
+        Map<String, String> labels = Map.of("node_id", nodeId);
+        metrics.gauge("raft_term", labels, current.term());
+        metrics.gauge("raft_role", labels, roleValue(current.role()));
+        metrics.gauge("raft_commit_index", labels, current.commitIndex());
+        metrics.gauge("raft_last_applied", labels, current.lastApplied());
+        metrics.gauge("raft_log_entries", labels, current.logSize());
+        metrics.gauge("raft_snapshot_index", labels, current.snapshotIndex());
+        peerIds.forEach(follower -> metrics.gauge("raft_replication_lag_entries",
+            Map.of("node_id", nodeId, "follower", follower),
+            current.replicationLag().getOrDefault(follower, 0L)));
+
+        NodeSnapshot previous = snapshot;
+        if (previous != null) {
+            if (current.role().equals("LEADER")
+                && !previous.role().equals("LEADER")) {
+                metrics.increment("raft_elections_total", labels);
+                metrics.increment("raft_leader_changes_total", labels);
+            }
+            if (!previous.role().equals(current.role()) || previous.term() != current.term()) {
+                StructuredLog.emit(nodeId, current.term(), current.role(), "role_or_term_change",
+                    Map.of("previous_role", previous.role(),
+                        "previous_term", previous.term()));
+            }
+            if (previous.commitIndex() != current.commitIndex()) {
+                StructuredLog.emit(nodeId, current.term(), current.role(), "commit_advanced",
+                    Map.of("commit_index", current.commitIndex()));
+            }
+            if (previous.snapshotIndex() != current.snapshotIndex()) {
+                StructuredLog.emit(nodeId, current.term(), current.role(), "snapshot_advanced",
+                    Map.of("snapshot_index", current.snapshotIndex()));
+            }
+        }
+        snapshot = current;
+    }
+
+    private static int roleValue(String role) {
+        return switch (role) {
+            case "FOLLOWER" -> 0;
+            case "CANDIDATE" -> 1;
+            case "LEADER" -> 2;
+            default -> 3;
+        };
     }
 
     private void assertOwnerThread() {
@@ -289,6 +444,11 @@ public final class RaftNodeHost implements AutoCloseable {
 
     @Override
     public synchronized void close() {
+        NodeSnapshot currentSnapshot = snapshot;
+        if (currentSnapshot != null) {
+            StructuredLog.emit(nodeId, currentSnapshot.term(), currentSnapshot.role(),
+                "raft_host_stopping", Map.of());
+        }
         if (server != null) {
             server.shutdown();
             try {
