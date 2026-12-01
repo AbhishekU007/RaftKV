@@ -6,9 +6,9 @@ work was started.
 ## Git and cluster recovery
 
 The prior Phase 7b check recorded 9 local-only and 5 remote-only commits.
-After the Phase 7c local commits, the checked refs report 13 local-only and 5
-remote-only commits. No push, pull, merge, rebase, or fetch was performed in
-this continuation; the remote-only commit metadata is listed below.
+The current checked refs report 15 local-only and 5 remote-only commits. No
+push, pull, merge, rebase, or fetch was performed in this continuation; the
+remote-only commit metadata is listed below.
 
 The five remote-only commits (author: Abhishek Upadhyay) are:
 
@@ -138,7 +138,12 @@ Under low JVM caps, `:chaos:test` passed 12 tests, `:checker:test` passed 10,
 and the focused `RaftKvClientOutcomeTest` passed 7. A full multi-module test
 attempt could not complete the server test process because the Windows paging
 file was too small for JVM native memory allocation; the focused outcome suite
-subsequently passed with stricter memory caps.
+subsequently passed with stricter memory caps. A final combined rerun of the
+three changed modules failed before assertions ran: Gradle test executors could
+not reserve even the configured 128 MiB heap (`Could not reserve enough space
+for object heap`). It is recorded as a host resource failure, not as a passing
+rerun or a test assertion failure; the individually completed counts above are
+the successful test evidence.
 
 The reconnect-fixed [15-minute](./phase7c-chaos-15m-reconnect-fix.md) and
 [1-hour](./phase7c-chaos-1h-reconnect-fix.md) reports and raw CSVs are
