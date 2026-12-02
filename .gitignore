@@ -1,4 +1,5 @@
 .gradle/
+/gradle-home/
 **/build/
 **/bin/
 **/node_modules/
@@ -6,5 +7,7 @@ dashboard/dist/
 dashboard/tsconfig.tsbuildinfo
 dashboard/test-results/
 dashboard/playwright-report/
+hs_err_pid*.log
+replay_pid*.log
 *.iml
 .idea/
