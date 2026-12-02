@@ -1,0 +1,51 @@
+# RaftKV Chaos Run
+
+- Started: 2026-12-01T22:17:07.037201700Z
+- Requested duration: 1h
+- Nemesis profile: STANDARD
+- Mutation: none
+- Local-read mutation stale-read probe: not run
+- Actual chaos duration: 3600012 ms
+- Seed: 90440306281302
+- Nodes: 3 (n1, n2, n3); concurrent clients: 4; keys: 8
+- Acknowledged writes: 5257
+- Minimum acknowledged writes required: 1800
+- Client operations: 9850 total (9609 completed, 133 unknown, 108 definitely failed)
+- Unknown outcomes: 133 (1.35% of attempted operations)
+- Unknown outcomes by cause:
+  - TIMEOUT: 24
+  - CONNECTION_REFUSED: 0
+  - NOT_LEADER: 0
+  - OTHER: 109
+- OTHER unknowns by exception class / gRPC status description / cause chain:
+  - io.grpc.StatusRuntimeException | UNAVAILABLE | description=Network closed for unknown reason | root=io.grpc.StatusRuntimeException | causes=io.grpc.StatusRuntimeException: UNAVAILABLE: Network closed for unknown reason: 109 (ambiguous; could have applied)
+- Definitely failed operations by cause:
+  - TIMEOUT: 0
+  - CONNECTION_REFUSED: 91
+  - NOT_LEADER: 17
+  - OTHER: 0
+- Final post-heal reads: 8/8 passed
+- Acknowledged writes lost: not established (run failed acceptance) (history checker and post-heal reads)
+- Linearizability checker scope: the complete recorded history
+- Workload write values: unique across distinct requests (asserted)
+- Linearizability-checker inputs: 9682 operations in the deciding tier; original history size: 9742; unobserved unknown writes removed in tier 1: 60; tier 1 result: LINEARIZABLE after 9628 states; deciding tier: UNOBSERVED_UNKNOWN_WRITES_REMOVED. Definite failures were excluded because they were known not to apply.
+- Linearizability: LINEARIZABLE; histories submitted: 1; violations: 0; inconclusive: 0; partitions: 8; explored states: 9628; limits: 4096 operations/key, 25000 states, 10 seconds
+- Nemesis events: 122 completed, 123 recorded (1 incomplete; required completed minimum: 200)
+- Nodes restarted: 80
+- Nemesis action counts:
+  - KILL_RESTART: 20
+  - PAUSE_RESUME: 20
+  - PARTITION_HEAL: 21
+  - LATENCY: 21
+  - PACKET_LOSS: 20
+  - RESTART_ALL: 20
+- Operation counts:
+  - CAS: 1723
+  - GET: 4470
+  - PUT: 3657
+- Acceptance failures:
+  - completed nemesis events 122 below minimum 200
+- Events recorded: 123 (122 completed, 1 incomplete)
+- Result: FAIL
+- History CSV: [phase7d-chaos-standard-1h-history.csv](./phase7d-chaos-standard-1h-history.csv)
+- Nemesis CSV: [phase7d-chaos-standard-1h-events.csv](./phase7d-chaos-standard-1h-events.csv)

@@ -96,6 +96,12 @@
 - **Choice:** Give each load and failover invocation a UUID-scoped client ID. Allow the failover client to follow leader redirects and restart the killed container in a `finally` block before checking cluster recovery.
 - **Consequences:** Repeated load profiles no longer collide with retained dedupe state. The corrected 100-iteration failover run completed and measured time to first successful write; see the [benchmark results](./BENCHMARKS.md) and raw report under `docs/results/bench/`.
 
+## ADR-0021: Use a Sound Tiered Chaos-History Check
+
+- **Context:** Large faulted histories can exhaust the bounded full-history search even when outcome-unknown writes introduce no observable value constraint.
+- **Choice:** First remove only outcome-unknown PUT/CAS operations whose values are not observed by completed GET/CAS results. A linearizable reduced history proves the original history linearizable because pending operations may be omitted. If that tier cannot prove linearizability, fall back to the existing bounded full-history search; preserve `INCONCLUSIVE` as a failed gate.
+- **Consequences:** The checker continues to validate shape before reduction and retains the 55 accepted/20 rejected hand-written-history corpus. Unique values make unknown-write observability explicit. The `standard` chaos profile schedules one fault at a time with a healing/quiet period; it does not change the existing 200-completed-event acceptance minimum. Its 15-minute and one-hour runs completed 30 and 122 events, respectively, and failed that gate despite linearizable histories. Do not weaken the gate or infer a pass from the checker tier alone. See the [Phase 7d results](./results/phase7d-investigation.md).
+
 ## Mutation Test Results
 
 The consolidated mutation matrix, including Phase 5 checker classifications and observed

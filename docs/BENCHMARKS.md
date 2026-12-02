@@ -119,6 +119,35 @@ Raw per-run outputs: [read-only Markdown](./results/bench/load-read-only-3nodes-
 [write-only Markdown](./results/bench/load-write-only-3nodes-1clients-1796120003430.md),
 [write-only JSON](./results/bench/load-write-only-3nodes-1clients-1796120003430.json).
 
+### Phase 7d one-client path diagnostic
+
+This follow-up used five 10-second measurements per path with a discarded
+5-second warm-up per run on the same three-node cluster. It is a separate
+diagnostic set from the earlier 30-second-warm-up unloaded profile above.
+All runs recorded zero errors and zero unknown outcomes. Client-observed p50
+medians (min-max across runs) were:
+
+| Path | Operation | p50 median (min-max), ms | p99 median (min-max), ms |
+|---|---|---:|---:|
+| Host-mapped ports | GET | 4.986 (4.961-5.604) | 10.602 (9.910-17.383) |
+| Host-mapped ports | PUT | 35.042 (34.995-39.938) | 50.120 (47.859-52.736) |
+| Docker network, uncapped client | GET | 4.976 (4.973-4.985) | 6.032 (5.469-8.005) |
+| Docker network, uncapped client | PUT | 9.673 (5.124-9.990) | 19.691 (16.832-20.476) |
+| Docker network, client capped at 1 CPU (control) | GET | 29.995 (29.989-30.004) | 34.785 (32.622-36.364) |
+| Docker network, client capped at 1 CPU (control) | PUT | 34.983 (34.973-35.013) | 45.118 (44.859-51.323) |
+
+The CPU-capped client is a separate control and is not included in the
+uncapped path comparison. The sequential runs do not isolate port forwarding
+or leader-hint redirects as the cause of the PUT difference; no transport
+change was made. Full results and interpretation are in the
+[Phase 7d investigation](./results/phase7d-investigation.md). Raw samples:
+[host GET](./results/bench/load-read-only-3nodes-1clients-1796161464728.md),
+[host PUT](./results/bench/load-write-only-3nodes-1clients-1796161544763.md),
+[capped Docker GET](./results/bench/load-read-only-3nodes-1clients-1796161633578.md),
+[capped Docker PUT](./results/bench/load-write-only-3nodes-1clients-1796161718636.md),
+[uncapped Docker GET](./results/bench/load-read-only-3nodes-1clients-1796161816205.md),
+and [uncapped Docker PUT](./results/bench/load-write-only-3nodes-1clients-1796161896564.md).
+
 The 100-kill failover test completed all 100 iterations. Time from the kill
 request to the first successful identified PUT was **632.493 ms p50** and
 **1796.449 ms p99**. See the [summary](./results/bench/failover-100-1796114339205.md)
