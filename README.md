@@ -83,7 +83,7 @@ $env:VITE_RAFT_NODES = "http://localhost:28001,http://localhost:28002,http://loc
 Push-Location dashboard
 npm ci
 npm run build
-npm run dev -- --host 127.0.0.1
+npm run dev
 ```
 
 Open `http://127.0.0.1:3000`. Six dashboard screens and admin-gated fault controls are
