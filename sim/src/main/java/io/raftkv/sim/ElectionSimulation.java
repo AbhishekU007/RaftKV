@@ -1,10 +1,12 @@
 package io.raftkv.sim;
 
+import io.raftkv.core.CurrentTermCommitPolicy;
 import io.raftkv.core.LogEntry;
 import io.raftkv.core.LogFreshnessPolicy;
 import io.raftkv.core.MessageTypes.RequestVote;
 import io.raftkv.core.RaftNode;
 import io.raftkv.core.SnapshotStateMachine;
+import io.raftkv.core.VoteGrantPolicy;
 import io.raftkv.checker.HistoryOperation;
 import io.raftkv.checker.LinearizabilityChecker;
 import io.raftkv.statemachine.KvCommand;
@@ -75,6 +77,7 @@ public final class ElectionSimulation {
     private String isolatedNodeId;
     private long isolatedLeaderTerm;
     private boolean majorityLeaderElectedDuringLongIsolation;
+    private String stopAtInvariant;
 
     public ElectionSimulation(int size, long seed) {
         this(size, seed, SimulationMutation.NONE, false);
@@ -86,6 +89,12 @@ public final class ElectionSimulation {
 
     public ElectionSimulation(int size, long seed, SimulationMutation mutation,
                               boolean longIsolationProbe) {
+        this(size, seed, mutation, longIsolationProbe, 0, Map.of());
+    }
+
+    ElectionSimulation(int size, long seed, SimulationMutation mutation,
+                       boolean longIsolationProbe, long initialTerm,
+                       Map<String, List<LogEntry>> initialLogs) {
         this.mutation = Objects.requireNonNull(mutation, "mutation");
         this.longIsolationProbe = longIsolationProbe;
         this.seed = seed;
@@ -95,6 +104,9 @@ public final class ElectionSimulation {
         for (int i = 0; i < size; i++) ids.add("N" + i);
         for (String id : ids) {
             InMemoryStorage storage = new InMemoryStorage();
+            if (initialTerm > 0) storage.persistTermAndVote(initialTerm, null);
+            List<LogEntry> initialLog = initialLogs.get(id);
+            if (initialLog != null) storage.replaceLog(initialLog);
             storages.put(id, storage);
             transport.registerStorage(id, storage);
             appliedEntries.put(id, new ArrayList<>());
@@ -105,6 +117,16 @@ public final class ElectionSimulation {
 
     public void run(long milliseconds) {
         for (long elapsed = 0; elapsed < milliseconds; elapsed++) step(1);
+    }
+
+    void stopAtInvariant(String invariant) {
+        stopAtInvariant = Objects.requireNonNull(invariant, "invariant");
+    }
+
+    private void stopIfRequested() {
+        if (stopAtInvariant != null && invariantViolations.contains(stopAtInvariant)) {
+            throw new MutationDetected(stopAtInvariant);
+        }
     }
 
     /** Drives 20-200 unique writes while partition, crash/restart, and message faults are active. */
@@ -348,11 +370,22 @@ public final class ElectionSimulation {
         stateMachines.put(id, stateMachine);
         SeededRandom random = new SeededRandom(seed + id.hashCode());
         LogFreshnessPolicy freshnessPolicy =
-            (candidateTerm, candidateIndex, localTerm, localIndex) ->
-                candidateIndex >= localIndex;
-        RaftNode node = mutation == SimulationMutation.VOTE_FRESHNESS_INDEX_ONLY
-            ? new RaftNode(id, peers, clock, transport, storage, random, freshnessPolicy)
-            : new RaftNode(id, peers, clock, transport, storage, random);
+            mutation == SimulationMutation.VOTE_FRESHNESS_INDEX_ONLY
+                ? (candidateTerm, candidateIndex, localTerm, localIndex) ->
+                    candidateIndex >= localIndex
+                : (candidateTerm, candidateIndex, localTerm, localIndex) ->
+                    candidateTerm > localTerm
+                        || (candidateTerm == localTerm && candidateIndex >= localIndex);
+        VoteGrantPolicy voteGrantPolicy =
+            mutation == SimulationMutation.DOUBLE_VOTE_IN_TERM
+                ? (previouslyVotedFor, candidateId) -> true
+                : VoteGrantPolicy.oneVotePerTerm();
+        CurrentTermCommitPolicy commitPolicy =
+            mutation == SimulationMutation.COMMIT_PRIOR_TERM_WITHOUT_CURRENT_TERM
+                ? (entryTerm, currentTerm) -> true
+                : CurrentTermCommitPolicy.currentTermOnly();
+        RaftNode node = new RaftNode(id, peers, clock, transport, storage, random,
+            freshnessPolicy, voteGrantPolicy, commitPolicy);
         return node.attachStateMachine(stateMachine);
     }
 
@@ -378,6 +411,7 @@ public final class ElectionSimulation {
         }
         drainTransportTrace();
         checkAllInvariants();
+        stopIfRequested();
 
         SimulatedTransport.Envelope envelope;
         while ((envelope = transport.poll(clock.millis())) != null) {
@@ -394,6 +428,7 @@ public final class ElectionSimulation {
             }
             drainTransportTrace();
             checkAllInvariants();
+            stopIfRequested();
         }
         recoverSnapshotCrashes();
     }
@@ -428,6 +463,7 @@ public final class ElectionSimulation {
                     null, null, null, null);
             }
             case VOTE_FRESHNESS_INDEX_ONLY -> { }
+            case DOUBLE_VOTE_IN_TERM, COMMIT_PRIOR_TERM_WITHOUT_CURRENT_TERM -> { }
         }
     }
 
@@ -836,6 +872,10 @@ public final class ElectionSimulation {
         if (persistenceViolation != null) {
             recordInvariant(new InvariantViolation(
                 "Persistence Before Reply", persistenceViolation));
+        }
+        String voteSafetyViolation = transport.firstVoteSafetyViolation();
+        if (voteSafetyViolation != null) {
+            recordInvariant(new InvariantViolation("Election Safety", voteSafetyViolation));
         }
         for (InMemoryStorage storage : storages.values()) {
             runInvariant(() -> checkSnapshotDurability(
@@ -1545,6 +1585,17 @@ public final class ElectionSimulation {
     public List<HistoryOperation> clientHistory() { return List.copyOf(clientHistory); }
     public Set<String> invariantViolationNames() {
         return Set.copyOf(invariantViolations);
+    }
+
+    static final class MutationDetected extends RuntimeException {
+        private final String invariant;
+
+        private MutationDetected(String invariant) {
+            super(invariant);
+            this.invariant = invariant;
+        }
+
+        String invariant() { return invariant; }
     }
     public long maximumCommitIndex() {
         return nodes.values().stream().mapToLong(RaftNode::commitIndex).max().orElse(0);

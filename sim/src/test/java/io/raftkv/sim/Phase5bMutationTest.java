@@ -18,7 +18,9 @@ final class Phase5bMutationTest {
         if ("all".equalsIgnoreCase(configured)) {
             for (SimulationMutation mutation : SimulationMutation.values()) {
                 if (mutation != SimulationMutation.NONE
-                    && mutation != SimulationMutation.VOTE_FRESHNESS_INDEX_ONLY) {
+                    && mutation != SimulationMutation.VOTE_FRESHNESS_INDEX_ONLY
+                    && mutation != SimulationMutation.DOUBLE_VOTE_IN_TERM
+                    && mutation != SimulationMutation.COMMIT_PRIOR_TERM_WITHOUT_CURRENT_TERM) {
                     System.out.println("PHASE5B_START mutation=" + mutation.reportName());
                     try {
                         runMutation(mutation);

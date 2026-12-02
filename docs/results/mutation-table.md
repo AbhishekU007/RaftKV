@@ -1,6 +1,6 @@
 # RaftKV Mutation Results
 
-This table consolidates the recorded Phase 1–5 mutation evidence. “Invariant checker”
+This table consolidates the recorded Phase 1–5 and Phase 8b mutation evidence. “Invariant checker”
 includes Raft/persistence/state-machine checks; “linearizability checker” refers to the
 per-key history checker. Where neither checker is the detecting oracle, that is stated
 explicitly rather than attributing a unit-test failure to a checker.
@@ -18,6 +18,8 @@ explicitly rather than attributing a unit-test failure to a checker.
 | M9 | Forget the current leader's no-op ReadIndex barrier | No | No | `readIndexWaitsForLeaderNoOpCommitAndHeartbeatQuorum` | **CAUGHT**: temporarily set `leaderNoopIndex=0`; focused test failed, 1 test, exit 1 | **PASS**: restored implementation; focused core suite passed |
 | M10 | Compare candidate log freshness by index only, ignoring last-log term | Yes — Leader Completeness in the simulator | No (1 checker-flagged seed was also invariant-flagged) | `higherLastLogTermWinsEvenWhenCandidateLogIsShorter`; `Phase5bVoteFreshnessMutationTest` | **CAUGHT**: the injected index-only policy triggered an invariant in 13/500 seeds, first at seed 103; a history was also checker-flagged in seed 427 | **PASS**: default policy remains term-then-index; `RaftElectionTest` and the seed-621/731 simulator regressions pass |
 | M11 | Acknowledge a WAL entry that was appended but not fsynced | Yes — Persistence Before Reply | No | `invariantCheckerDetectsAppendReplyForUnsyncedWalEntryMutation` injects a volatile-only suffix and success reply | **CAUGHT**: reply audit rejected success index 1 while durable log ended at 0 | **PASS**: ordinary storage records are forced before reply; focused simulation suite passed |
+| M12 | Grant votes to multiple candidates in the same term | Yes — Election Safety (per-voter/per-term grant audit) | Not run after the invariant stop | `doubleVoteMutationIsDetectedAcrossSeeds` | **CAUGHT** in 476/500 seeded runs; first seed 1 | **PASS**: the default vote policy restricts each node to one candidate per term |
+| M13 | Commit a prior-term entry by replica count before the current-term no-op commits | Yes — Current-Term Commit Rule | Not run after the invariant stop | `priorTermCommitMutationIsDetectedAcrossSeeds` | **CAUGHT** in 261/500 seeded 300-entry Figure 8-style scenarios; first seed 2 | **PASS**: the default policy commits only entries from the leader's current term |
 
 M1–M6 evidence predates this table and is retained in [DECISIONS.md](../DECISIONS.md)
 and the linked Phase 3 mutation output files. M7–M11 were exercised in the Phase 5
@@ -52,11 +54,15 @@ was rejected; invariant flags include client deduplication and state-machine saf
 | Vote freshness compares index only, ignoring last-log term | 1 | 13 | 0 | 103 (invariant); 427 (checker) |
 
 The unmutated 500-seed run checked 500 histories with **0 violations**. The refreshed
-5,000-seed unmutated run checked 5,000 histories (917,047 operations, 20,183
-outcome-unknown calls) with **0 violations**. Its isolated-leader probes each timed out
-5,000 times; all 15,000 probe requests were later committed after retry, with none lost.
-The 500-seed baseline timed out 500 PUT, 500 CAS, and 500 DELETE probes; all 1,500 were
-later committed. The same probe schedule is included in each mutation run.
+5,000-seed run checked 5,000 histories (917,047 operations, 20,183 outcome-unknown
+calls) with **0 violations**. The Phase 8b 10,000-seed run checked 10,000 histories
+(1,834,499 operations, 40,399 outcome-unknown calls) with **0 violations**. The
+5,000-seed run's isolated-leader PUT, CAS, and DELETE probes each timed out 5,000
+times; all 15,000 requests were later committed after retry, with none lost. The
+10,000-seed run's probes each timed out 10,000 times; all 30,000 requests were later
+committed, with none lost. The 500-seed baseline timed out 500 PUT, 500 CAS, and
+500 DELETE probes; all 1,500 were later committed. The same probe schedule is included
+in each mutation run.
 
 Per-seed mutation outcomes and probe counts are committed as
 [local-read](./phase5b-mutation-local-read-500.csv),
@@ -64,9 +70,10 @@ Per-seed mutation outcomes and probe counts are committed as
 [skip-apply](./phase5b-mutation-skip-apply-500.csv),
 [delete-not-applied](./phase5b-mutation-delete-no-apply-500.csv), and
 [read-before-apply](./phase5b-mutation-read-before-apply-500.csv) CSVs.
-The baseline reports are [500 seeds](./phase5-linearizability-results-500.md) and
-[5,000 seeds](./phase5-linearizability-results-5000.md); the latter includes the
-per-seed CSV and gzip-compressed recorded operation-history CSV.
+The baseline reports are [500 seeds](./phase5-linearizability-results-500.md),
+[5,000 seeds](./phase5-linearizability-results-5000.md), and
+[10,000 seeds](./phase5-linearizability-results-10000.md). The 5,000- and 10,000-seed
+reports include per-seed CSVs and gzip-compressed recorded operation histories.
 
 The mutation runs use
 `.\gradlew.bat :sim:test --tests "*Phase5bMutationTest*" -PsimulationSeeds=500 -PsimulationMutation=all`.
@@ -93,9 +100,11 @@ See [the report](./phase5b-long-isolation-probe-500.md) and
 
 The 500-seed replay report contains 92,591 recorded operations and 2,009
 outcome-unknown calls, including the 1,500 isolated-leader write probes. The 5,000-seed
-report contains 917,047 recorded operations and 20,183 outcome-unknown calls, including
-the 15,000 isolated-leader write probes. See the baseline report links above and their
-operation-history CSVs.
+report contains 917,047 recorded operations and 20,183 outcome-unknown calls. The
+10,000-seed report contains 1,834,499 recorded operations and 40,399 unknown outcomes;
+each includes 15,000 / 30,000 isolated-leader write probes, respectively. See the
+[5,000-seed report](./phase5-linearizability-results-5000.md), [10,000-seed report](./phase5-linearizability-results-10000.md),
+and their operation-history files.
 
 ## Phase 6 Local-Read Chaos Mutation Scope
 
@@ -114,3 +123,16 @@ per-key operation, explored-state, or time budget; it never equates exhaustion
 with either a pass or a proven violation. State, per-key operation, and
 wall-clock exhaustion are covered by
 [LinearizabilityCheckerTest.java](../../checker/src/test/java/io/raftkv/checker/LinearizabilityCheckerTest.java).
+
+## Phase 8b: Simulator Safety Mutations
+
+The two added Raft mutations run through `RaftNode`'s injected vote and commit
+policies. Each seeded simulation stops as soon as its expected invariant fires;
+therefore checker results are explicitly marked not run for histories that stop
+early. The double-vote policy was rejected by Election Safety in 476/500 seeds
+(first seed 1). The prior-term commit policy was rejected by the Current-Term
+Commit Rule in 261/500 targeted seeded scenarios (first seed 2); each scenario
+starts with 300 term-1 entries on N0 so AppendEntries batching can acknowledge
+an old-term prefix before the current-term no-op is committed. See the [double-vote report](./phase8b-mutation-double-vote-in-term-500.md)
+and [prior-term commit report](./phase8b-mutation-commit-prior-term-without-current-term-500.md),
+including per-seed CSVs and exact commands in each report.

@@ -8,7 +8,9 @@ public enum SimulationMutation {
     SKIP_COMMITTED_APPLY,
     ACK_DELETE_WITHOUT_APPLY,
     READ_BEFORE_APPLY,
-    VOTE_FRESHNESS_INDEX_ONLY;
+    VOTE_FRESHNESS_INDEX_ONLY,
+    DOUBLE_VOTE_IN_TERM,
+    COMMIT_PRIOR_TERM_WITHOUT_CURRENT_TERM;
 
     public static SimulationMutation fromProperty() {
         String configured = System.getProperty("raftkv.simulationMutation", "none");
@@ -20,6 +22,9 @@ public enum SimulationMutation {
             case "delete-no-apply" -> ACK_DELETE_WITHOUT_APPLY;
             case "read-before-apply" -> READ_BEFORE_APPLY;
             case "vote-freshness-index-only" -> VOTE_FRESHNESS_INDEX_ONLY;
+            case "double-vote-in-term" -> DOUBLE_VOTE_IN_TERM;
+            case "commit-prior-term-without-current-term" ->
+                COMMIT_PRIOR_TERM_WITHOUT_CURRENT_TERM;
             default -> throw new IllegalArgumentException(
                 "Unknown raftkv.simulationMutation: " + configured);
         };
@@ -34,6 +39,9 @@ public enum SimulationMutation {
             case ACK_DELETE_WITHOUT_APPLY -> "delete-no-apply";
             case READ_BEFORE_APPLY -> "read-before-apply";
             case VOTE_FRESHNESS_INDEX_ONLY -> "vote-freshness-index-only";
+            case DOUBLE_VOTE_IN_TERM -> "double-vote-in-term";
+            case COMMIT_PRIOR_TERM_WITHOUT_CURRENT_TERM ->
+                "commit-prior-term-without-current-term";
         };
     }
 }

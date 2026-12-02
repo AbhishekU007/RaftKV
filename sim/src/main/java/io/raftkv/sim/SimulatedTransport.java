@@ -26,6 +26,8 @@ public final class SimulatedTransport implements Transport {
     private final java.util.List<String> traceEvents = new ArrayList<>();
     private final Map<String, InMemoryStorage> storageByNode = new HashMap<>();
     private final java.util.List<String> persistenceViolations = new ArrayList<>();
+    private final Map<VoteGrant, String> voteGrants = new HashMap<>();
+    private String voteSafetyViolation;
     private long seededDropCount;
     private boolean faultsEnabled = true;
 
@@ -88,6 +90,7 @@ public final class SimulatedTransport implements Transport {
     public String firstPersistenceViolation() {
         return persistenceViolations.isEmpty() ? null : persistenceViolations.get(0);
     }
+    public String firstVoteSafetyViolation() { return voteSafetyViolation; }
     public java.util.List<String> drainTraceEvents() {
         java.util.List<String> drained = java.util.List.copyOf(traceEvents);
         traceEvents.clear();
@@ -100,6 +103,15 @@ public final class SimulatedTransport implements Transport {
         if (storage == null) return;
         InMemoryStorage.DurableState durable = storage.durableState();
         if (message instanceof io.raftkv.core.MessageTypes.RequestVoteReply reply) {
+            if (reply.voteGranted()) {
+                VoteGrant key = new VoteGrant(reply.term(), from);
+                String previousCandidate = voteGrants.putIfAbsent(key, to);
+                if (previousCandidate != null && !previousCandidate.equals(to)
+                    && voteSafetyViolation == null) {
+                    voteSafetyViolation = from + " granted votes to both "
+                        + previousCandidate + " and " + to + " in term " + reply.term();
+                }
+            }
             if (durable.term() < reply.term()
                 || (reply.voteGranted() && !Objects.equals(durable.votedFor(), to))) {
                 persistenceViolations.add("RequestVoteReply from " + from
@@ -119,4 +131,6 @@ public final class SimulatedTransport implements Transport {
     private static String link(String a, String b) {
         return a.compareTo(b) <= 0 ? a + "|" + b : b + "|" + a;
     }
+
+    private record VoteGrant(long term, String voterId) {}
 }

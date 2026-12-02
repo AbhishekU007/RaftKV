@@ -10,12 +10,16 @@ import io.raftkv.core.RaftNode;
 import io.raftkv.statemachine.KvCommand;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedWriter;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -40,91 +44,106 @@ final class ElectionSimulationTest {
                 + "unknown_delete,committed_probe_put,committed_probe_cas,"
                 + "committed_probe_delete,lost_probe_put,lost_probe_cas,"
                 + "lost_probe_delete,history_checked,violations\n");
-        StringBuilder operationHistoryCsv = new StringBuilder(
-            "seed,operation_id,client_id,sequence,type,key,expected,value,invoke_time,"
-                + "return_time,timeout_observed_at,outcome,result_value,"
-                + "result_value_is_null,cas_success\n");
         StringBuilder csv = new StringBuilder("seed,nodes,requested_writes,submitted_writes,"
             + "committed_index,committed_writes,follower_log_truncations,"
             + "leader_change_during_replication,crash_wal_recovery,message_drops,"
             + "partition_exercised,snapshots_taken,snapshots_installed,"
             + "crash_during_snapshot_creation\n");
-        for (long seed = seedStart; seed < seedEnd; seed++) {
-            int size = 3 + (int) (seed % 3) * 2;
-            int writeCount = 20 + new Random(seed).nextInt(181);
-            ElectionSimulation simulation = new ElectionSimulation(size, seed);
-            ElectionSimulation.WorkloadCoverage coverage =
-                simulation.runFaultedWorkload(writeCount);
-            assertEquals(writeCount, coverage.submittedWrites(),
-                "seed=" + seed + " did not submit its complete workload");
-            assertTrue(coverage.committedIndex() > 0,
-                "seed=" + seed + " committed no entries");
-            assertTrue(coverage.committedWrites() > 0,
-                "seed=" + seed + " committed no client writes");
-            assertTrue(simulation.maximumAppliedIndex() > 0,
-                "seed=" + seed + " applied no entries");
-            assertTrue(coverage.partitionExercised(),
-                "seed=" + seed + " did not exercise its scheduled partition");
-            assertTrue(coverage.crashAndWalRecovery(),
-                "seed=" + seed + " did not recover its crashed node from modeled WAL");
-            assertTrue(coverage.historyChecked(),
-                "seed=" + seed + " did not run the linearizability checker");
-            assertEquals(0, coverage.historyViolations(),
-                "seed=" + seed + " had a linearizability violation");
-            assertTrue(coverage.unknownOutcomes() > 0,
-                "seed=" + seed + " did not record an outcome-unknown timeout");
-            assertEquals(1, coverage.unknownPutProbes(),
-                "seed=" + seed + " did not time out an isolated-leader PUT");
-            assertEquals(1, coverage.unknownCasProbes(),
-                "seed=" + seed + " did not time out an isolated-leader CAS");
-            assertEquals(1, coverage.unknownDeleteProbes(),
-                "seed=" + seed + " did not time out an isolated-leader DELETE");
-            assertEquals(1, coverage.committedUnknownPutProbes()
-                    + coverage.lostUnknownPutProbes(),
-                "seed=" + seed + " PUT probe outcome is unaccounted");
-            assertEquals(1, coverage.committedUnknownCasProbes()
-                    + coverage.lostUnknownCasProbes(),
-                "seed=" + seed + " CAS probe outcome is unaccounted");
-            assertEquals(1, coverage.committedUnknownDeleteProbes()
-                    + coverage.lostUnknownDeleteProbes(),
-                "seed=" + seed + " DELETE probe outcome is unaccounted");
-            assertEquals(coverage.historyOperations(), simulation.clientHistory().size());
-            assertEquals(4, simulation.clientHistory().stream()
-                .map(HistoryOperation::type).distinct().count(),
-                "seed=" + seed + " must exercise all four KV operation types");
-            runCoverage.add(coverage);
-            committedIndices.add(coverage.committedIndex());
-            historyCsv.append(seed).append(',').append(size).append(',')
-                .append(coverage.historyOperations()).append(',')
-                .append(coverage.unknownOutcomes()).append(',')
-                .append(coverage.unknownPutProbes()).append(',')
-                .append(coverage.unknownCasProbes()).append(',')
-                .append(coverage.unknownDeleteProbes()).append(',')
-                .append(coverage.committedUnknownPutProbes()).append(',')
-                .append(coverage.committedUnknownCasProbes()).append(',')
-                .append(coverage.committedUnknownDeleteProbes()).append(',')
-                .append(coverage.lostUnknownPutProbes()).append(',')
-                .append(coverage.lostUnknownCasProbes()).append(',')
-                .append(coverage.lostUnknownDeleteProbes()).append(',')
-                .append(coverage.historyChecked()).append(',')
-                .append(coverage.historyViolations()).append('\n');
-            appendOperationHistory(operationHistoryCsv, seed, simulation.clientHistory());
-            csv.append(seed).append(',').append(size).append(',')
-                .append(coverage.requestedWrites()).append(',')
-                .append(coverage.submittedWrites()).append(',')
-                .append(coverage.committedIndex()).append(',')
-                .append(coverage.committedWrites()).append(',')
-                .append(coverage.followerLogTruncations()).append(',')
-                .append(coverage.leaderChangeDuringReplication()).append(',')
-                .append(coverage.crashAndWalRecovery()).append(',')
-                .append(coverage.messageDrops()).append(',')
-                .append(coverage.partitionExercised()).append(',')
-                .append(coverage.snapshotsTaken()).append(',')
-                .append(coverage.snapshotsInstalled()).append(',')
-                .append(coverage.crashDuringSnapshotCreation()).append('\n');
+        Path results = Path.of("../docs/results");
+        Files.createDirectories(results);
+        String historyName = "phase5-linearizability-histories-" + seedCount + ".csv.gz";
+        Path historyPath = results.resolve(historyName);
+        Path historyTempPath = results.resolve(historyName + ".tmp");
+        try {
+            try (BufferedWriter historyWriter = new BufferedWriter(new OutputStreamWriter(
+                new GZIPOutputStream(Files.newOutputStream(historyTempPath)),
+                StandardCharsets.UTF_8))) {
+                historyWriter.write(
+                    "seed,operation_id,client_id,sequence,type,key,expected,value,invoke_time,"
+                        + "return_time,timeout_observed_at,outcome,result_value,"
+                        + "result_value_is_null,cas_success\n");
+                for (long seed = seedStart; seed < seedEnd; seed++) {
+                    int size = 3 + (int) (seed % 3) * 2;
+                    int writeCount = 20 + new Random(seed).nextInt(181);
+                    ElectionSimulation simulation = new ElectionSimulation(size, seed);
+                    ElectionSimulation.WorkloadCoverage coverage =
+                        simulation.runFaultedWorkload(writeCount);
+                    assertEquals(writeCount, coverage.submittedWrites(),
+                        "seed=" + seed + " did not submit its complete workload");
+                    assertTrue(coverage.committedIndex() > 0,
+                        "seed=" + seed + " committed no entries");
+                    assertTrue(coverage.committedWrites() > 0,
+                        "seed=" + seed + " committed no client writes");
+                    assertTrue(simulation.maximumAppliedIndex() > 0,
+                        "seed=" + seed + " applied no entries");
+                    assertTrue(coverage.partitionExercised(),
+                        "seed=" + seed + " did not exercise its scheduled partition");
+                    assertTrue(coverage.crashAndWalRecovery(),
+                        "seed=" + seed + " did not recover its crashed node from modeled WAL");
+                    assertTrue(coverage.historyChecked(),
+                        "seed=" + seed + " did not run the linearizability checker");
+                    assertEquals(0, coverage.historyViolations(),
+                        "seed=" + seed + " had a linearizability violation");
+                    assertTrue(coverage.unknownOutcomes() > 0,
+                        "seed=" + seed + " did not record an outcome-unknown timeout");
+                    assertEquals(1, coverage.unknownPutProbes(),
+                        "seed=" + seed + " did not time out an isolated-leader PUT");
+                    assertEquals(1, coverage.unknownCasProbes(),
+                        "seed=" + seed + " did not time out an isolated-leader CAS");
+                    assertEquals(1, coverage.unknownDeleteProbes(),
+                        "seed=" + seed + " did not time out an isolated-leader DELETE");
+                    assertEquals(1, coverage.committedUnknownPutProbes()
+                            + coverage.lostUnknownPutProbes(),
+                        "seed=" + seed + " PUT probe outcome is unaccounted");
+                    assertEquals(1, coverage.committedUnknownCasProbes()
+                            + coverage.lostUnknownCasProbes(),
+                        "seed=" + seed + " CAS probe outcome is unaccounted");
+                    assertEquals(1, coverage.committedUnknownDeleteProbes()
+                            + coverage.lostUnknownDeleteProbes(),
+                        "seed=" + seed + " DELETE probe outcome is unaccounted");
+                    assertEquals(coverage.historyOperations(), simulation.clientHistory().size());
+                    assertEquals(4, simulation.clientHistory().stream()
+                        .map(HistoryOperation::type).distinct().count(),
+                        "seed=" + seed + " must exercise all four KV operation types");
+                    runCoverage.add(coverage);
+                    committedIndices.add(coverage.committedIndex());
+                    historyCsv.append(seed).append(',').append(size).append(',')
+                        .append(coverage.historyOperations()).append(',')
+                        .append(coverage.unknownOutcomes()).append(',')
+                        .append(coverage.unknownPutProbes()).append(',')
+                        .append(coverage.unknownCasProbes()).append(',')
+                        .append(coverage.unknownDeleteProbes()).append(',')
+                        .append(coverage.committedUnknownPutProbes()).append(',')
+                        .append(coverage.committedUnknownCasProbes()).append(',')
+                        .append(coverage.committedUnknownDeleteProbes()).append(',')
+                        .append(coverage.lostUnknownPutProbes()).append(',')
+                        .append(coverage.lostUnknownCasProbes()).append(',')
+                        .append(coverage.lostUnknownDeleteProbes()).append(',')
+                        .append(coverage.historyChecked()).append(',')
+                        .append(coverage.historyViolations()).append('\n');
+                appendOperationHistory(historyWriter, seed, simulation.clientHistory());
+                    csv.append(seed).append(',').append(size).append(',')
+                        .append(coverage.requestedWrites()).append(',')
+                        .append(coverage.submittedWrites()).append(',')
+                        .append(coverage.committedIndex()).append(',')
+                        .append(coverage.committedWrites()).append(',')
+                        .append(coverage.followerLogTruncations()).append(',')
+                        .append(coverage.leaderChangeDuringReplication()).append(',')
+                        .append(coverage.crashAndWalRecovery()).append(',')
+                        .append(coverage.messageDrops()).append(',')
+                        .append(coverage.partitionExercised()).append(',')
+                        .append(coverage.snapshotsTaken()).append(',')
+                        .append(coverage.snapshotsInstalled()).append(',')
+                        .append(coverage.crashDuringSnapshotCreation()).append('\n');
+                }
+            }
+            Files.move(historyTempPath, historyPath,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(historyTempPath);
         }
         writePhaseFourResults(runCoverage, committedIndices, csv, seedCount);
-        writePhaseFiveResults(runCoverage, historyCsv, operationHistoryCsv, seedCount);
+        writePhaseFiveResults(runCoverage, historyCsv, seedCount);
         assertTrue(runCoverage.stream().anyMatch(result -> result.snapshotsTaken() > 0),
             "seed set must take at least one snapshot");
         assertTrue(runCoverage.stream().anyMatch(result -> result.snapshotsInstalled() > 0),
@@ -399,7 +418,6 @@ final class ElectionSimulationTest {
     private static void writePhaseFiveResults(
         List<ElectionSimulation.WorkloadCoverage> coverage,
         StringBuilder csv,
-        StringBuilder operationHistoryCsv,
         int seedCount) throws Exception {
         long historiesChecked = coverage.stream()
             .filter(ElectionSimulation.WorkloadCoverage::historyChecked).count();
@@ -431,8 +449,7 @@ final class ElectionSimulationTest {
         Files.createDirectories(results);
         String reportName = "phase5-linearizability-results-" + seedCount;
         Files.writeString(results.resolve(reportName + ".csv"), csv);
-        String historyName = "phase5-linearizability-histories-" + seedCount + ".csv";
-        Files.writeString(results.resolve(historyName), operationHistoryCsv);
+        String historyName = "phase5-linearizability-histories-" + seedCount + ".csv.gz";
         String report = """
             # Phase 5 Linearizability Simulation Results (%d seeds)
 
@@ -455,10 +472,10 @@ final class ElectionSimulationTest {
     }
 
     private static void appendOperationHistory(
-        StringBuilder csv, long seed, List<HistoryOperation> history) {
+        BufferedWriter writer, long seed, List<HistoryOperation> history) throws java.io.IOException {
         for (HistoryOperation operation : history) {
             HistoryOperation.Result result = operation.result();
-            csv.append(seed).append(',')
+            writer.write(new StringBuilder().append(seed).append(',')
                 .append(csvField(operation.id())).append(',')
                 .append(csvField(operation.clientId())).append(',')
                 .append(operation.sequence()).append(',')
@@ -476,7 +493,8 @@ final class ElectionSimulationTest {
                 .append(csvField(result == null ? null : result.value())).append(',')
                 .append(result != null && result.value() == null).append(',')
                 .append(result == null || result.casSuccess() == null
-                    ? "" : result.casSuccess()).append('\n');
+                    ? "" : result.casSuccess()).toString());
+            writer.newLine();
         }
     }
 

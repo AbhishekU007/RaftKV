@@ -33,6 +33,8 @@ public final class RaftNode {
     private final Storage storage;
     private final RandomSource random;
     private final LogFreshnessPolicy logFreshnessPolicy;
+    private final VoteGrantPolicy voteGrantPolicy;
+    private final CurrentTermCommitPolicy currentTermCommitPolicy;
 
     private Role role = Role.FOLLOWER;
     private long currentTerm;
@@ -61,13 +63,25 @@ public final class RaftNode {
     public RaftNode(String nodeId, Set<String> peers, Clock clock, Transport transport,
                     Storage storage, RandomSource random) {
         this(nodeId, peers, clock, transport, storage, random,
-            RaftNode::candidateIsAtLeastAsUpToDate);
+            RaftNode::candidateIsAtLeastAsUpToDate,
+            VoteGrantPolicy.oneVotePerTerm(),
+            CurrentTermCommitPolicy.currentTermOnly());
     }
 
     /** Allows deterministic tests to inject vote-freshness faults without global state. */
     public RaftNode(String nodeId, Set<String> peers, Clock clock, Transport transport,
                     Storage storage, RandomSource random,
                     LogFreshnessPolicy logFreshnessPolicy) {
+        this(nodeId, peers, clock, transport, storage, random, logFreshnessPolicy,
+            VoteGrantPolicy.oneVotePerTerm(),
+            CurrentTermCommitPolicy.currentTermOnly());
+    }
+
+    public RaftNode(String nodeId, Set<String> peers, Clock clock, Transport transport,
+                    Storage storage, RandomSource random,
+                    LogFreshnessPolicy logFreshnessPolicy,
+                    VoteGrantPolicy voteGrantPolicy,
+                    CurrentTermCommitPolicy currentTermCommitPolicy) {
         this.nodeId = nodeId;
         this.peers = Collections.unmodifiableSet(new TreeSet<>(peers));
         this.clock = clock;
@@ -76,6 +90,9 @@ public final class RaftNode {
         this.random = random;
         this.logFreshnessPolicy = Objects.requireNonNull(
             logFreshnessPolicy, "logFreshnessPolicy");
+        this.voteGrantPolicy = Objects.requireNonNull(voteGrantPolicy, "voteGrantPolicy");
+        this.currentTermCommitPolicy = Objects.requireNonNull(
+            currentTermCommitPolicy, "currentTermCommitPolicy");
         this.currentTerm = storage.term();
         this.votedFor = storage.votedFor();
         this.commitIndex = storage.snapshot().lastIncludedIndex();
@@ -237,7 +254,7 @@ public final class RaftNode {
         if (request.term() > currentTerm) stepDown(request.term(), null);
         if (role == Role.STOPPED) return;
         boolean granted = request.term() == currentTerm
-            && (votedFor == null || votedFor.equals(from) || votedFor.isBlank())
+            && voteGrantPolicy.mayGrant(votedFor, from)
             && isUpToDate(request.lastLogIndex(), request.lastLogTerm());
         if (granted) {
             votedFor = from;
@@ -601,7 +618,7 @@ public final class RaftNode {
 
     private void advanceCommitIndex() {
         for (long index = lastLogIndex(); index > commitIndex; index--) {
-            if (storage.termAt(index) != currentTerm) continue;
+            if (!currentTermCommitPolicy.mayCommit(storage.termAt(index), currentTerm)) continue;
             int replicated = 0;
             for (long match : matchIndex.values()) {
                 if (match >= index) replicated++;
