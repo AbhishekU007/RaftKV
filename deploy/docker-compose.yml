@@ -11,10 +11,10 @@ services:
       RAFTKV_ENABLE_ADMIN: "${RAFTKV_ENABLE_ADMIN:-false}"
       RAFT_DATA_DIR: /data
       JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
-      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+      RAFT_PEERS: "n1=${RAFTKV_N1_IP:-172.30.0.11}:7001,n2=${RAFTKV_N2_IP:-172.30.0.12}:7002,n3=${RAFTKV_N3_IP:-172.30.0.13}:7003"
     networks:
       default:
-        ipv4_address: 172.30.0.11
+        ipv4_address: "${RAFTKV_N1_IP:-172.30.0.11}"
     ports:
       - "${RAFTKV_N1_GRPC_HOST_PORT:-7001}:7001"
       - "127.0.0.1:${RAFTKV_N1_HTTP_HOST_PORT:-8001}:8001"
@@ -35,10 +35,10 @@ services:
       RAFTKV_ENABLE_ADMIN: "${RAFTKV_ENABLE_ADMIN:-false}"
       RAFT_DATA_DIR: /data
       JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
-      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+      RAFT_PEERS: "n1=${RAFTKV_N1_IP:-172.30.0.11}:7001,n2=${RAFTKV_N2_IP:-172.30.0.12}:7002,n3=${RAFTKV_N3_IP:-172.30.0.13}:7003"
     networks:
       default:
-        ipv4_address: 172.30.0.12
+        ipv4_address: "${RAFTKV_N2_IP:-172.30.0.12}"
     ports:
       - "${RAFTKV_N2_GRPC_HOST_PORT:-7002}:7002"
       - "127.0.0.1:${RAFTKV_N2_HTTP_HOST_PORT:-8002}:8002"
@@ -59,10 +59,10 @@ services:
       RAFTKV_ENABLE_ADMIN: "${RAFTKV_ENABLE_ADMIN:-false}"
       RAFT_DATA_DIR: /data
       JAVA_TOOL_OPTIONS: "-Xms32m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:ActiveProcessorCount=2 -Xss256k -XX:+UseSerialGC -Draftkv.mutation=${RAFTKV_MUTATION:-none}"
-      RAFT_PEERS: "n1=172.30.0.11:7001,n2=172.30.0.12:7002,n3=172.30.0.13:7003"
+      RAFT_PEERS: "n1=${RAFTKV_N1_IP:-172.30.0.11}:7001,n2=${RAFTKV_N2_IP:-172.30.0.12}:7002,n3=${RAFTKV_N3_IP:-172.30.0.13}:7003"
     networks:
       default:
-        ipv4_address: 172.30.0.13
+        ipv4_address: "${RAFTKV_N3_IP:-172.30.0.13}"
     ports:
       - "${RAFTKV_N3_GRPC_HOST_PORT:-7003}:7003"
       - "127.0.0.1:${RAFTKV_N3_HTTP_HOST_PORT:-8003}:8003"
@@ -80,4 +80,4 @@ networks:
   default:
     ipam:
       config:
-        - subnet: 172.30.0.0/24
+        - subnet: "${RAFTKV_SUBNET:-172.30.0.0/24}"
