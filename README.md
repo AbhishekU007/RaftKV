@@ -3,23 +3,42 @@
 RaftKV is a Java 17, three-node Raft key-value store with a deterministic simulator, a
 linearizability checker, a Docker chaos harness, and a React operations dashboard.
 
+
 [![CI](https://github.com/AbhishekU007/RaftKV/actions/workflows/ci.yml/badge.svg)](https://github.com/AbhishekU007/RaftKV/actions/workflows/ci.yml)
 ![Measured simulation evidence](https://img.shields.io/badge/measured%20simulation-10%2C000%20seeds%20%7C%200%20violations-blue)
+
+![App Demo](./docs/Animation.gif)
 
 > The CI badge shows the live remote workflow status; CI for this local revision is
 > **PENDING** because no Actions run for it has been observed.
 
-```text
-Clients / dashboard
-        | gRPC / HTTP
-  +-----+------+-----+       Prometheus / JSON events
-  | n1 | n2 | n3 | ------------------------------> Grafana / React UI
-  +-- Raft replication --+
-        |       |
-   Raft core   WAL + snapshots
-        |
-  KV state machine + replicated dedupe
+## Project Architecture
+
+```mermaid
+flowchart LR
+    C["Clients / Dashboard"]
+    C -->|gRPC| N1
+    C -->|HTTP / gRPC| N2
+    C -->|gRPC| N3
+
+    subgraph Cluster["3-node Raft cluster"]
+        N1["n1<br/>Raft core + KV state machine<br/>WAL + snapshots"]
+        N2["n2<br/>Raft core + KV state machine<br/>WAL + snapshots"]
+        N3["n3<br/>Raft core + KV state machine<br/>WAL + snapshots"]
+    end
+
+    N1 <-->|AppendEntries / votes / snapshots| N2
+    N2 <-->|AppendEntries / votes / snapshots| N3
+    N1 <-->|AppendEntries / votes / snapshots| N3
+
+    N1 --> M["Prometheus metrics / JSON events"]
+    N2 --> M
+    N3 --> M
+    M --> G["Grafana"]
+    M --> D["React dashboard"]
 ```
+
+
 
 ## Measured results
 
