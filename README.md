@@ -6,6 +6,9 @@ linearizability checker, a Docker chaos harness, and a React operations dashboar
 [![CI](https://github.com/AbhishekU007/RaftKV/actions/workflows/ci.yml/badge.svg)](https://github.com/AbhishekU007/RaftKV/actions/workflows/ci.yml)
 ![Measured simulation evidence](https://img.shields.io/badge/measured%20simulation-10%2C000%20seeds%20%7C%200%20violations-blue)
 
+> The CI badge shows the live remote workflow status; CI for this local revision is
+> **PENDING** because no Actions run for it has been observed.
+
 ```text
 Clients / dashboard
         | gRPC / HTTP
@@ -92,8 +95,8 @@ a higher term; see [the E2E evidence and screenshots](docs/results/phase7-dashbo
 
 ### Small benchmark smoke run
 
-With the cluster running, execute this from the repository root. This is a one-run
-smoke check, not a published performance result:
+With the cluster running, execute this from the repository root. This short
+five-run smoke check is not a published performance result:
 
 ```powershell
 .\gradlew.bat :bench:installDist --no-daemon --max-workers=1 "-Dorg.gradle.jvmargs=-Xms32m -Xmx512m -XX:MaxMetaspaceSize=256m -XX:ActiveProcessorCount=2"
