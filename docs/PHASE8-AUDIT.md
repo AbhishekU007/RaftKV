@@ -32,8 +32,8 @@ The referenced `docs/COPILOT_MASTER_PROMPT.md` was not present; this work follow
 | Tracked file inventory | 309 tracked files, 35.77 MiB total; largest tracked file is the compressed 5,000-seed history at 12.14 MiB. No tracked file exceeds 50 MB. |
 | Generated files tracked | 0 tracked `build/`, `dist/`, or `node_modules/` paths. |
 | Full local folder size | 0.90 GiB across 8,806 files at this Phase 8b audit, including local caches and `.git`. The `.git` directory was 310.08 MiB; its largest pack was 196.97 MiB. Two pre-existing ignored Gradle cache JARs exceeded 50 MB. These user-local files were preserved, not deleted. |
-| License | **Missing.** No license was selected or added; redistribution terms remain unspecified. |
-| npm install / audit | `npm audit --omit=dev` reported zero production vulnerabilities. `npm audit fix` without `--force` exited 1 with three high-severity development-tool advisories (Playwright and Vite); fixes are outside exact-pinned dependency ranges. No manifest changes or force upgrade. Dashboard build passed; Playwright passed 2 tests and skipped the opt-in live-cluster test using the existing D: browser cache. See [dashboard audit](results/phase8b-dashboard-audit.md). |
+| License | **PASS.** The project is licensed under MIT; the standard text is in [LICENSE](../LICENSE). |
+| npm install / audit | `npm audit --omit=dev` reported zero production vulnerabilities. `npm audit fix` without `--force` exited 1 with three high-severity development-tool advisories (Playwright and Vite); fixes are outside exact-pinned dependency ranges. No dependency version changes or force upgrade. Dashboard build passed; Playwright passed 2 tests and skipped the opt-in live-cluster test using the existing D: browser cache. See [dashboard audit](results/phase8b-dashboard-audit.md). |
 | Prompt file | `docs/COPILOT_MASTER_PROMPT.md` was absent from the checkout; the supplied SPEC and user requirements were used. |
 
 The final outcomes are mixed by design: completed Phase 8 documentation and

@@ -204,9 +204,12 @@ stress profile has produced checker-inconclusive histories on this hardware.
   the available fixes are outside their declared ranges. No force upgrade was applied.
   The dashboard build passed and Playwright's default suite passed 2 tests with the
   opt-in live-cluster test skipped; see the [dependency audit](docs/results/phase8b-dashboard-audit.md).
-- The repository has no `LICENSE`; redistribution terms are unspecified.
 - This is a correctness-first reference project, not a production database. It has no
   Byzantine fault tolerance, TLS, peer authentication, dynamic membership, or
   cross-datacenter optimization.
 
 The item-by-item evidence and remaining gaps are in the [Phase 8 audit](docs/PHASE8-AUDIT.md).
+
+## License
+
+Licensed under the [MIT License](LICENSE).
