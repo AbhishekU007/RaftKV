@@ -144,8 +144,12 @@ standard run (ADR-0022). See [progress and phase evidence](docs/PROGRESS.md).
 | Chaos partition healing could reconnect a node at a Docker-assigned address rather than its configured peer address | Reproduced leader-discovery failure | `partitionReconnectPreservesTheContainerAddressAndAlias` |
 | Windows argument quoting broke Docker network-address inspection | Windows-specific test | `inspectNetworkAddressUsesRawStringLiteralForWindowsProcessArguments` |
 | A partition could remain applied after a nemesis action threw | Cleanup-path regression | `healsPartitionWhenDisconnectAppliesThenThrows` |
+| An interrupted nemesis action could be counted as completed | Event-gate unit test | `interruptedNemesisActionsAreNotCountedAsCompleted` |
+| An acknowledged write could be missing from the recovered post-heal state | Deliberate dropped-write harness check | `rejectsAcknowledgedWriteMissingFromPostHealState` |
+| Distinct workload writes could reuse a value and hide a stale read | Workload validation test | `requiresUniqueValuesForDistinctWorkloadWrites` |
 | Post-run node configuration was not always checked | Harness postcondition test | `postRunAddressAssertionRequiresAllConfiguredNodeIps` |
 | Bounded checker exhaustion could be mistaken for a verdict | Checker-budget regression after a 827-operation history exhausted a 256 MiB heap | `failsAcceptanceForInconclusiveHistoryChecks` and checker budget tests |
+| A 5-second election test required a leader at the final sample even though seed 2531 elected one earlier | Trace review showed the term-2 leader was displaced by a late term-3 campaign | `seed2531ElectsBeforeFiveSeconds` and `seed2531FiveSecondTraceIsRecorded` |
 
 The random five-minute chaos workload alone did not detect the local-read mutation;
 the mutation was detected by a deterministic failover/read probe. See the explicit
@@ -182,9 +186,11 @@ stress profile has produced checker-inconclusive histories on this hardware.
 - **TBD (not measured):** recovery with one million keys; snapshot catch-up from 100,000
   entries behind; real-cluster scaling beyond three nodes; WAL with fsync disabled; and
   post-WAL-index-fix JMH results. These cases have no corresponding recorded run.
-- **TBD (not recorded):** a demo GIF and a three-minute screen recording. No media file
-  was found in the repository.
+- **TBD (not measured):** a demo GIF and a three-minute screen recording. No media was
+  created or found in the repository.
 - No comparison with etcd or any other system is made.
+- The clean-clone `npm ci` reported three high-severity dependency advisories. They
+  were not audited or remediated as part of this documentation and verification task.
 - The repository has no `LICENSE`; redistribution terms are unspecified.
 - This is a correctness-first reference project, not a production database. It has no
   Byzantine fault tolerance, TLS, peer authentication, dynamic membership, or
