@@ -4,7 +4,7 @@ RaftKV is a Java 17, three-node Raft key-value store with a deterministic simula
 linearizability checker, a Docker chaos harness, and a React operations dashboard.
 
 [![CI](https://github.com/AbhishekU007/RaftKV/actions/workflows/ci.yml/badge.svg)](https://github.com/AbhishekU007/RaftKV/actions/workflows/ci.yml)
-![Measured simulation evidence](https://img.shields.io/badge/measured%20simulation-5%2C000%20seeds%20%7C%200%20violations-blue)
+![Measured simulation evidence](https://img.shields.io/badge/measured%20simulation-10%2C000%20seeds%20%7C%200%20violations-blue)
 
 ```text
 Clients / dashboard
@@ -28,7 +28,7 @@ single-host.
 
 | Measure | Result | Evidence |
 |---|---:|---|
-| Unmutated deterministic simulation | 5,000 histories, 917,047 operations, 20,183 unknown outcomes, 0 linearizability violations | [5,000-seed report](docs/results/phase5-linearizability-results-5000.md) |
+| Unmutated deterministic simulation | 10,000 histories, 1,834,499 operations, 40,399 unknown outcomes, 0 linearizability violations | [10,000-seed report](docs/results/phase5-linearizability-results-10000.md) |
 | Phase 6 unmutated chaos | 2 h + 131 ms across four runs; 19,142 operations; 6,364 acknowledged writes; 0 lost acknowledged writes | [Phase 6 reports](docs/PROGRESS.md) |
 | One-client GET | 197.603 ops/s median; p50 4.987 ms; p99 7.756 ms | [Benchmark methodology and results](docs/BENCHMARKS.md) |
 | One-client PUT | 27.787 ops/s median; p50 35.005 ms; p99 48.125 ms | [Benchmark methodology and results](docs/BENCHMARKS.md) |
@@ -115,22 +115,28 @@ and the [ADR index](docs/DECISIONS.md).
 
 ## Testing and evidence
 
-The checked-in default test setting is 500 deterministic faulted histories. The
-nightly GitHub Actions workflow is configured to run 10,000 histories, but that
-nightly workflow has not yet been observed running. Do not treat the configuration
-as evidence that the nightly job passed.
+The checked-in default test setting is 500 deterministic faulted histories. A local
+10,000-seed run checked 10,000 histories and found 0 violations; the nightly GitHub
+Actions workflow is configured for the same count, but has not yet been observed
+running. Do not treat the configuration as evidence that the nightly job passed.
 
-The latest recorded full Gradle suite ran 102 tests: 100 passed, 2 skipped, and 0
-failed. The latest recorded Docker integration test passed 1/1. The 5,000-seed
-simulation and focused production-path mutation outcomes are recorded in
-[the Phase 5 results](docs/results/phase5-linearizability-results-5000.md) and
+The latest full Gradle suite ran 111 tests: 107 passed, 4 skipped, and 0 failed.
+JaCoCo measured `raft-core` line coverage at 86.00%; the suite remains below the
+SPEC's separate 150-test target. The latest recorded Docker integration test passed
+1/1. The measured 10,000-seed simulation, coverage breakdown, and focused
+production-path mutation outcomes are recorded in the
+[simulation results](docs/results/phase5-linearizability-results-10000.md),
+[coverage report](docs/results/phase8b-coverage.md), and
 [mutation table](docs/results/mutation-table.md).
 
-The chaos evidence includes over two hours of passing Phase 6 runs. Later stress
-profile runs on this host sometimes returned checker `INCONCLUSIVE` at the configured
-search budget; `INCONCLUSIVE` is a failure, not a pass. Saved standard-profile results
-were re-evaluated against the schedule-derived gate introduced after the first
-standard run (ADR-0022). See [progress and phase evidence](docs/PROGRESS.md).
+The historical Phase 6 evidence includes 2 h + 131 ms of passing runs, but it predates
+the current standard-profile code. The HEAD-era standard runs at `0d3c243` total
+1 h 15 m, so they do not satisfy the section-13 two-hour duration requirement, even
+though both individual standard runs pass their profile-specific gate. Stress runs on
+this host sometimes returned checker `INCONCLUSIVE` at the configured search budget;
+`INCONCLUSIVE` is a failure, not a pass. Saved standard-profile results were
+re-evaluated against the schedule-derived gate introduced after the first standard run
+(ADR-0022). See [progress and phase evidence](docs/PROGRESS.md).
 
 ## Bugs found by test tooling
 
@@ -189,8 +195,12 @@ stress profile has produced checker-inconclusive histories on this hardware.
 - **TBD (not measured):** a demo GIF and a three-minute screen recording. No media was
   created or found in the repository.
 - No comparison with etcd or any other system is made.
-- The clean-clone `npm ci` reported three high-severity dependency advisories. They
-  were not audited or remediated as part of this documentation and verification task.
+- `npm audit --omit=dev` reports no production dependency vulnerabilities. The full
+  audit reports three high-severity development-tool advisories (Playwright and Vite);
+  `npm audit fix` without `--force` could not update the exact-pinned versions because
+  the available fixes are outside their declared ranges. No force upgrade was applied.
+  The dashboard build passed and Playwright's default suite passed 2 tests with the
+  opt-in live-cluster test skipped; see the [dependency audit](docs/results/phase8b-dashboard-audit.md).
 - The repository has no `LICENSE`; redistribution terms are unspecified.
 - This is a correctness-first reference project, not a production database. It has no
   Byzantine fault tolerance, TLS, peer authentication, dynamic membership, or
