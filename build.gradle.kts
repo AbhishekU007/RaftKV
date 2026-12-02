@@ -1,9 +1,24 @@
+import org.gradle.testing.jacoco.tasks.JacocoReport
+
 plugins {
     base
 }
 
 subprojects {
     apply(plugin = "java")
+    if (name in setOf("raft-core", "storage", "checker")) {
+        apply(plugin = "jacoco")
+        tasks.withType<Test>().configureEach {
+            finalizedBy("jacocoTestReport")
+        }
+        tasks.withType<JacocoReport>().configureEach {
+            reports {
+                csv.required.set(true)
+                html.required.set(true)
+                xml.required.set(true)
+            }
+        }
+    }
 
     repositories {
         mavenCentral()

@@ -6,10 +6,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -38,69 +38,58 @@ final class WalStorageTest {
     }
 
     @Test
-    void tornTailIsTruncatedAtEveryByteBoundary() throws Exception {
-        try (WalStorage storage = new WalStorage(directory)) {
-            storage.persistTermAndVote(3, "N1");
-            storage.replaceLog(List.of(new LogEntry(3, "PUT|key|value")));
-        }
-
+    void truncationAtEveryByteOffsetRecoversTheLongestValidRecordPrefix() throws Exception {
         Path wal = directory.resolve("raft.wal");
-        long originalSize = Files.size(wal);
+        LogEntry first = new LogEntry(3, "PUT|first|value");
+        LogEntry second = new LogEntry(4, "PUT|second|value");
+        LogEntry third = new LogEntry(4, "DELETE|third");
+        byte[] completeFile = writeRecoveryFixture(wal, first, second, third);
+        List<Integer> recordEnds = recordEnds(completeFile);
+        assertEquals(4, recordEnds.size(), "fixture must contain four WAL records");
+        List<ExpectedState> prefixStates = List.of(
+            new ExpectedState(0, null, List.of()),
+            new ExpectedState(3, "N1", List.of()),
+            new ExpectedState(3, "N1", List.of(first)),
+            new ExpectedState(4, "N2", List.of(first)),
+            new ExpectedState(4, "N2", List.of(first, second, third)));
 
-        for (long crashOffset = 1; crashOffset < originalSize; crashOffset++) {
-            try (FileChannel channel = FileChannel.open(wal,
-                StandardOpenOption.WRITE, StandardOpenOption.READ)) {
-                channel.truncate(crashOffset);
-                channel.force(true);
+        for (int offset = 0; offset <= completeFile.length; offset++) {
+            Files.write(wal, Arrays.copyOf(completeFile, offset));
+            int validRecords = 0;
+            while (validRecords < recordEnds.size()
+                && recordEnds.get(validRecords) <= offset) {
+                validRecords++;
             }
+            ExpectedState expected = prefixStates.get(validRecords);
             try (WalStorage recovered = new WalStorage(directory)) {
-                for (LogEntry entry : recovered.log()) {
-                    assertTrue(entry.command().length() >= 0);
-                }
+                assertEquals(expected.term(), recovered.term(), "offset=" + offset);
+                assertEquals(expected.votedFor(), recovered.votedFor(), "offset=" + offset);
+                assertEquals(expected.log(), recovered.log(), "offset=" + offset);
             }
-
-            try (WalStorage restorer = new WalStorage(directory)) {
-                restorer.persistTermAndVote(3, "N1");
-                restorer.replaceLog(List.of(new LogEntry(3, "PUT|key|value")));
-            }
+            long expectedLength = validRecords == 0 ? 0 : recordEnds.get(validRecords - 1);
+            assertEquals(expectedLength, Files.size(wal), "truncated WAL offset=" + offset);
         }
     }
 
     @Test
-    void crashAtEverySimulatedDiskWriteStepProducesNoUnFsyncedRecovery() throws Exception {
+    void crcCorruptionTruncatesAtCorruptRecordAndKeepsEarlierRecords() throws Exception {
         Path wal = directory.resolve("raft.wal");
-        byte[] completeFile;
-        try (WalStorage storage = new WalStorage(directory)) {
-            storage.persistTermAndVote(6, "N2");
-            storage.replaceLog(List.of(new LogEntry(6, "PUT|key|value")));
-        }
-        completeFile = Files.readAllBytes(wal);
-        SimulatedDisk disk = new SimulatedDisk(wal, completeFile);
+        LogEntry first = new LogEntry(3, "PUT|first|value");
+        LogEntry second = new LogEntry(4, "PUT|second|value");
+        LogEntry third = new LogEntry(4, "DELETE|third");
+        byte[] completeFile = writeRecoveryFixture(wal, first, second, third);
+        List<Integer> recordEnds = recordEnds(completeFile);
+        int corruptRecordStart = recordEnds.get(1);
+        int corruptCrcOffset = recordEnds.get(2) - Integer.BYTES;
+        completeFile[corruptCrcOffset] ^= 0x01;
+        Files.write(wal, completeFile);
 
-        for (int crashOffset = 0; crashOffset <= completeFile.length; crashOffset++) {
-            disk.crashAndPersistOnlyPrefix(crashOffset);
-            try (WalStorage recovered = new WalStorage(directory)) {
-                assertTrue(recovered.term() >= 0);
-                assertTrue(recovered.log().size() >= 0);
-            }
-        }
-    }
-
-    @Test
-    void crcCorruptTailIsTruncated() throws Exception {
-        try (WalStorage storage = new WalStorage(directory)) {
-            storage.persistTermAndVote(4, "N3");
-        }
-        Path wal = directory.resolve("raft.wal");
-        long size = Files.size(wal);
-        try (FileChannel channel = FileChannel.open(wal, StandardOpenOption.WRITE)) {
-            channel.position(size - 1);
-            channel.write(ByteBuffer.wrap(new byte[] {(byte) 0xFF}));
-            channel.force(true);
-        }
         try (WalStorage recovered = new WalStorage(directory)) {
-            assertEquals(0, recovered.term());
+            assertEquals(3, recovered.term());
+            assertEquals("N1", recovered.votedFor());
+            assertEquals(List.of(first), recovered.log());
         }
+        assertEquals(corruptRecordStart, Files.size(wal));
     }
 
     @Test
@@ -174,25 +163,37 @@ final class WalStorageTest {
         }
     }
 
+    private byte[] writeRecoveryFixture(
+        Path wal, LogEntry first, LogEntry second, LogEntry third) throws Exception {
+        try (WalStorage storage = new WalStorage(directory)) {
+            storage.persistTermAndVote(3, "N1");
+            storage.appendLog(List.of(first));
+            storage.persistTermAndVote(4, "N2");
+            storage.appendLog(List.of(second, third));
+        }
+        return Files.readAllBytes(wal);
+    }
+
+    private static List<Integer> recordEnds(byte[] wal) {
+        List<Integer> ends = new ArrayList<>();
+        int position = 0;
+        while (position + Integer.BYTES <= wal.length) {
+            int payloadLength = ByteBuffer.wrap(wal, position, Integer.BYTES)
+                .order(ByteOrder.BIG_ENDIAN).getInt();
+            int end = position + Integer.BYTES + payloadLength + Integer.BYTES;
+            if (payloadLength <= 0 || end > wal.length) break;
+            ends.add(end);
+            position = end;
+        }
+        return ends;
+    }
+
+    private record ExpectedState(long term, String votedFor, List<LogEntry> log) {
+    }
+
     private static final class SimulatedCrash extends RuntimeException {
         private SimulatedCrash(String message) {
             super(message);
-        }
-    }
-
-    private static final class SimulatedDisk {
-        private final Path path;
-        private final byte[] completeBytes;
-
-        private SimulatedDisk(Path path, byte[] completeBytes) {
-            this.path = path;
-            this.completeBytes = completeBytes;
-        }
-
-        private void crashAndPersistOnlyPrefix(int fsyncedBytes) throws Exception {
-            byte[] stagedWrite = Arrays.copyOf(
-                completeBytes, completeBytes.length);
-            Files.write(path, Arrays.copyOf(stagedWrite, fsyncedBytes));
         }
     }
 }

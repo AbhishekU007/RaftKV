@@ -244,6 +244,51 @@ final class RaftElectionTest {
     }
 
     @Test
+    void staleAndConflictingAppendEntriesCannotReplaceTheFollowerSuffix() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        storage.persistTermAndVote(2, null);
+        storage.replaceLog(List.of(
+            new LogEntry(1, "old-prefix"),
+            new LogEntry(1, "old-suffix")));
+        RaftNode node = new RaftNode("N1", Set.of("N2"), clock, transport, storage,
+            bound -> 0);
+
+        node.onMessage("N2", new MessageTypes.AppendEntries(
+            1, "N2", 0, 0, List.of(new LogEntry(1, "stale")), 2));
+        AppendEntriesReply stale = transport.replies.stream()
+            .filter(AppendEntriesReply.class::isInstance)
+            .map(AppendEntriesReply.class::cast).reduce((first, second) -> second)
+            .orElseThrow();
+        assertFalse(stale.success());
+        assertEquals(2, stale.term());
+        assertEquals(2, storage.lastLogIndex());
+        assertEquals("old-suffix", storage.log().get(1).command());
+
+        node.onMessage("N2", new MessageTypes.AppendEntries(
+            2, "N2", 2, 9, List.of(), 2));
+        AppendEntriesReply conflict = transport.replies.stream()
+            .filter(AppendEntriesReply.class::isInstance)
+            .map(AppendEntriesReply.class::cast).reduce((first, second) -> second)
+            .orElseThrow();
+        assertFalse(conflict.success());
+        assertEquals(1, conflict.conflictTerm());
+        assertEquals(1, conflict.conflictIndex());
+        assertEquals(2, storage.lastLogIndex());
+
+        node.onMessage("N2", new MessageTypes.AppendEntries(
+            2, "N2", 0, 0, List.of(new LogEntry(2, "replacement")), 1));
+        AppendEntriesReply accepted = transport.replies.stream()
+            .filter(AppendEntriesReply.class::isInstance)
+            .map(AppendEntriesReply.class::cast).reduce((first, second) -> second)
+            .orElseThrow();
+        assertTrue(accepted.success());
+        assertEquals(List.of(new LogEntry(2, "replacement")), storage.log());
+        assertEquals(1, node.commitIndex());
+    }
+
+    @Test
     void leaderCountsItsOwnNewEntriesAndIgnoresStaleFollowerProgress() {
         TestClock clock = new TestClock();
         RecordingStorage storage = new RecordingStorage();
@@ -270,6 +315,32 @@ final class RaftElectionTest {
             .map(MessageTypes.AppendEntries.class::cast)
             .anyMatch(request -> request.prevLogIndex() == 2),
             "a delayed success must not regress the follower's next index");
+    }
+
+    @Test
+    void attachedStateMachineAppliesOnlyCommittedEntriesInOrder() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        List<String> applied = new ArrayList<>();
+        RaftNode node = new RaftNode("N1", Set.of("N2", "N3"), clock,
+            transport, storage, bound -> 0).attachStateMachine(
+                entry -> applied.add(entry.command()));
+
+        node.startElection();
+        node.onMessage("N2", new RequestVoteReply(1, "N2", true));
+        MessageTypes.AppendEntries noOp = lastAppend(transport, "N2");
+        acknowledge(node, "N2", noOp, 1);
+        assertEquals(List.of("NOOP"), applied);
+
+        assertTrue(node.propose("PUT|key|value"));
+        assertEquals(List.of("NOOP"), applied,
+            "an uncommitted proposal must not reach the state machine");
+        MessageTypes.AppendEntries write = lastAppend(transport, "N2");
+        acknowledge(node, "N2", write, 2);
+
+        assertEquals(List.of("NOOP", "PUT|key|value"), applied);
+        assertEquals(node.commitIndex(), node.lastApplied());
     }
 
     @Test
@@ -333,6 +404,30 @@ final class RaftElectionTest {
         acknowledge(node, "N2", readHeartbeat,
             readHeartbeat.prevLogIndex() + readHeartbeat.entries().size());
         assertEquals(1, node.pollReadIndex(readId).orElseThrow());
+    }
+
+    @Test
+    void cancelledAndTermInvalidatedReadIndexesNeverComplete() {
+        TestClock clock = new TestClock();
+        RecordingStorage storage = new RecordingStorage();
+        RecordingTransport transport = new RecordingTransport();
+        RaftNode node = new RaftNode("N1", Set.of("N2", "N3"), clock,
+            transport, storage, bound -> 0);
+
+        node.startElection();
+        node.onMessage("N2", new RequestVoteReply(1, "N2", true));
+        MessageTypes.AppendEntries noOp = lastAppend(transport, "N2");
+        acknowledge(node, "N2", noOp, 1);
+
+        long cancelledRead = node.beginReadIndex();
+        node.cancelReadIndex(cancelledRead);
+        assertTrue(node.pollReadIndex(cancelledRead).isEmpty());
+
+        long pendingRead = node.beginReadIndex();
+        node.onMessage("N3", new RequestVote(2, "N3", node.log().size(), 1));
+
+        assertEquals(RaftNode.Role.FOLLOWER, node.role());
+        assertTrue(node.pollReadIndex(pendingRead).isEmpty());
     }
 
     private static final class TestClock implements Clock {

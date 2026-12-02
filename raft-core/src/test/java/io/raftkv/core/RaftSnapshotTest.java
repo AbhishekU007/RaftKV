@@ -15,6 +15,8 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class RaftSnapshotTest {
@@ -93,6 +95,71 @@ final class RaftSnapshotTest {
             .anyMatch(entries -> entries.prevLogIndex() == 1
                 && entries.entries().stream().anyMatch(entry -> "NOOP".equals(entry.command()))),
             "normal log replication resumes after the snapshot boundary");
+    }
+
+    @Test
+    void followerRejectsOutOfOrderSnapshotChunksAndInstallsOnlyTheCompleteImage() {
+        TestStorage storage = new TestStorage(
+            new Snapshot(0, 0, new byte[0]), List.of());
+        QueuedTransport transport = new QueuedTransport();
+        TestSnapshotMachine machine = new TestSnapshotMachine();
+        RaftNode follower = new RaftNode("N2", Set.of("N1"), new RecordingClock(),
+            transport, storage, bound -> 0).attachStateMachine(machine);
+
+        follower.onMessage("N1", new InstallSnapshot(
+            1, "N1", 2, 1, 1, new byte[] {2}, false, 1));
+        assertFalse(transport.lastSnapshotReply().success());
+        assertEquals(0, transport.lastSnapshotReply().nextOffset());
+
+        follower.onMessage("N1", new InstallSnapshot(
+            1, "N1", 2, 1, 0, new byte[] {1, 2}, false, 2));
+        assertTrue(transport.lastSnapshotReply().success());
+        assertEquals(2, transport.lastSnapshotReply().nextOffset());
+
+        follower.onMessage("N1", new InstallSnapshot(
+            1, "N1", 2, 1, 3, new byte[] {4}, false, 3));
+        assertFalse(transport.lastSnapshotReply().success());
+        assertEquals(2, transport.lastSnapshotReply().nextOffset());
+        assertEquals(0, storage.snapshot().lastIncludedIndex());
+
+        follower.onMessage("N1", new InstallSnapshot(
+            1, "N1", 2, 1, 2, new byte[] {3}, true, 4));
+        assertTrue(transport.lastSnapshotReply().success());
+        assertArrayEquals(new byte[] {1, 2, 3}, storage.snapshot().data());
+        assertArrayEquals(new byte[] {1, 2, 3}, machine.restored);
+        assertEquals(2, follower.commitIndex());
+        assertEquals(2, follower.lastApplied());
+
+        follower.onMessage("N1", new InstallSnapshot(
+            1, "N1", 2, 1, 0, new byte[] {9}, true, 5));
+        assertTrue(transport.lastSnapshotReply().success());
+        assertArrayEquals(new byte[] {1, 2, 3}, storage.snapshot().data());
+    }
+
+    @Test
+    void compactedStorageRequiresASnapshotCapableStateMachine() {
+        TestStorage storage = new TestStorage(
+            new Snapshot(2, 1, new byte[] {1}), List.of());
+        RaftNode node = new RaftNode("N2", Set.of("N1"), new RecordingClock(),
+            new QueuedTransport(), storage, bound -> 0);
+
+        assertThrows(IllegalArgumentException.class,
+            () -> node.attachStateMachine(entry -> { }));
+    }
+
+    @Test
+    void attachingSnapshotCapableStateMachineRestoresDurableSnapshot() {
+        byte[] image = new byte[] {4, 5, 6};
+        TestStorage storage = new TestStorage(new Snapshot(2, 1, image), List.of());
+        TestSnapshotMachine machine = new TestSnapshotMachine();
+        RaftNode node = new RaftNode("N2", Set.of("N1"), new RecordingClock(),
+            new QueuedTransport(), storage, bound -> 0);
+
+        node.attachStateMachine(machine);
+
+        assertArrayEquals(image, machine.restored);
+        assertEquals(2, node.commitIndex());
+        assertEquals(2, node.lastApplied());
     }
 
     private static final class TestStorage implements Storage {
@@ -185,6 +252,12 @@ final class RaftSnapshotTest {
                 Sent next = queue.removeFirst();
                 nodes.get(next.to).onMessage(next.from, next.message);
             }
+        }
+
+        private MessageTypes.InstallSnapshotReply lastSnapshotReply() {
+            return sent.stream().filter(MessageTypes.InstallSnapshotReply.class::isInstance)
+                .map(MessageTypes.InstallSnapshotReply.class::cast)
+                .reduce((first, second) -> second).orElseThrow();
         }
     }
 
