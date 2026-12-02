@@ -55,7 +55,7 @@ mutated/fixed runs, is maintained in [docs/results/mutation-table.md](./results/
 
 ## Phase 8 Clean-Clone Verification
 
-- **Evidence:** The fresh D: clone at `54fce30` built and passed its 500-seed Gradle test suite (102 tests: 100 passed, 2 skipped, 0 failed). Compose built a 1.15 MB context and reached three ready nodes with one leader in 1m 11.49s. Dashboard install/build/dev and a five-run benchmark smoke also completed; see the [clean-clone report](./results/phase8-clean-clone.md).
+- **Evidence:** The fresh D: clone at `a8cb112` built and passed its 500-seed Gradle test suite (102 tests: 100 passed, 2 skipped, 0 failed). Compose built a 1.15 MB context and reached three ready nodes with one leader in 1m 11.49s. Dashboard install/build/dev and a five-run benchmark smoke also completed; see the [clean-clone report](./results/phase8-clean-clone.md).
 - **Decision:** Preserve missing evidence as a gap rather than turning a configured CI job into a CI pass. The 10,000-seed nightly job is configured but was not run; no changes were pushed. A follow-up audit found zero production dependency vulnerabilities but three high-severity development-tool advisories; the non-forced fix cannot move the exact-pinned versions to the available patched versions.
 - **Limitations at clean-clone stage:** The initial [SPEC section 13 audit](./PHASE8-AUDIT.md) marked the WAL byte-prefix evidence incomplete; Phase 8b below supersedes that finding with exact recovery assertions. The repository still has no license, demo GIF, or screen recording.
 

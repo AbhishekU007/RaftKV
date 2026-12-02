@@ -133,7 +133,7 @@ production-path mutation outcomes are recorded in the
 [mutation table](docs/results/mutation-table.md).
 
 The historical Phase 6 evidence includes 2 h + 131 ms of passing runs, but it predates
-the current standard-profile code. The HEAD-era standard runs at `0d3c243` total
+the current standard-profile code. The HEAD-era standard runs at `ba4ea6d` total
 1 h 15 m, so they do not satisfy the section-13 two-hour duration requirement, even
 though both individual standard runs pass their profile-specific gate. Stress runs on
 this host sometimes returned checker `INCONCLUSIVE` at the configured search budget;
@@ -170,7 +170,7 @@ Five-run median and spread, warm-up, machine configuration, and raw-result links
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The 64-client closed-loop p99 is saturated-load
 latency. Measurements were taken on one host. The benchmark improvement after the
 WAL-index fix is measured, but its cause is unproven because no matching run was made at
-the commit before `9b34910`.
+the commit before `703d1e2`.
 
 ## Chaos
 

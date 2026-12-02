@@ -45,8 +45,8 @@ The new standard-profile run is documented in
 
 ## Tiered checker and standard profile
 
-The standard-profile runs used code revision `0d3c243`. The first result-recording
-commit, `d1dc661`, changed documentation/results only; no source files changed
+The standard-profile runs used code revision `ba4ea6d`. The first result-recording
+commit, `e973fa9`, changed documentation/results only; no source files changed
 between that code revision and the saved run evidence.
 
 Tier 1 removes outcome-unknown PUT/CAS calls only when their values are not

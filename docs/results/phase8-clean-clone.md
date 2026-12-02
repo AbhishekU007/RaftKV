@@ -1,7 +1,7 @@
 # Phase 8 Clean-Clone Verification
 
 - Clone path: `D:\RaftKV-phase8-final-clone-20261202`
-- Source revision: `54fce30`
+- Source revision: `a8cb112`
 - Clone drive: D:
 - Gradle user home: `D:\gradle-home`
 - npm cache: `D:\npm-cache`

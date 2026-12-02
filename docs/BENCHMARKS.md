@@ -213,7 +213,7 @@ p50 changed as follows:
 
 Failover p50/p99 changed from 632.493/1,796.449 ms to
 634.473/1,451.466 ms. These are measured differences, not a causal finding:
-the same benchmark was not run at the commit before `9b34910`, so the cause of
+the same benchmark was not run at the commit before `703d1e2`, so the cause of
 the changes is unproven. The JMH measurements above were not rerun.
 
 These are single-host measurements; they do not represent a three-VM cluster.
