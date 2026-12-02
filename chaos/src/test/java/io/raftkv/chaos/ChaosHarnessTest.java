@@ -190,7 +190,8 @@ final class ChaosHarnessTest {
 
         assertFalse(check.linearizable());
         List<String> failures = ChaosHarness.acceptanceFailures(
-            check, true, 20, 20, eventCounts, 6, 6);
+            check, true, 20, 20, eventCounts, 6, 6,
+            ChaosHarness.Profile.STRESS, Duration.ofMinutes(1));
         assertTrue(failures.contains("history is not linearizable"));
     }
 
@@ -247,9 +248,11 @@ final class ChaosHarnessTest {
             new LinearizabilityChecker.CheckResult(Outcome.LINEARIZABLE, 1, 1, 1);
 
         List<String> missingAction = ChaosHarness.acceptanceFailures(
-            validHistory, true, 20, 20, missingLoss, 6, 6);
+            validHistory, true, 20, 20, missingLoss, 6, 6,
+            ChaosHarness.Profile.STRESS, Duration.ofMinutes(1));
         List<String> tooFewWrites = ChaosHarness.acceptanceFailures(
-            validHistory, true, 19, 20, allEventTypes(), 6, 6);
+            validHistory, true, 19, 20, allEventTypes(), 6, 6,
+            ChaosHarness.Profile.STRESS, Duration.ofMinutes(1));
 
         assertTrue(missingAction.contains("no completed PACKET_LOSS nemesis event"));
         assertTrue(tooFewWrites.contains("acknowledged writes 19 below minimum 20"));
@@ -261,10 +264,35 @@ final class ChaosHarnessTest {
             new LinearizabilityChecker.CheckResult(Outcome.INCONCLUSIVE, 827, 8, 5000);
 
         List<String> failures = ChaosHarness.acceptanceFailures(
-            inconclusive, true, 20, 20, allEventTypes(), 6, 6);
+            inconclusive, true, 20, 20, allEventTypes(), 6, 6,
+            ChaosHarness.Profile.STRESS, Duration.ofMinutes(1));
 
         assertTrue(failures.contains(
             "history check was inconclusive within its time/state budget"));
+    }
+
+    @Test
+    void standardProfileUsesScheduleDerivedPerTypeAndCompletionGates() {
+        assertEquals(30L, ChaosHarness.standardScheduledEvents(Duration.ofMinutes(15)));
+        assertEquals(120L, ChaosHarness.standardScheduledEvents(Duration.ofHours(1)));
+        LinearizabilityChecker.CheckResult valid =
+            new LinearizabilityChecker.CheckResult(Outcome.LINEARIZABLE, 1, 1, 1);
+        Map<ChaosHarness.FaultType, Long> fifteenMinute = allEventTypes();
+        fifteenMinute.replaceAll((type, count) -> 5L);
+
+        assertTrue(ChaosHarness.acceptanceFailures(valid, true, 450, 450,
+            fifteenMinute, 30, 200, ChaosHarness.Profile.STANDARD,
+            Duration.ofMinutes(15)).isEmpty());
+
+        Map<ChaosHarness.FaultType, Long> oneShortType =
+            new EnumMap<>(ChaosHarness.FaultType.class);
+        oneShortType.putAll(fifteenMinute);
+        oneShortType.put(ChaosHarness.FaultType.PACKET_LOSS, 4L);
+        List<String> failures = ChaosHarness.acceptanceFailures(valid, true, 450, 450,
+            oneShortType, 29, 200, ChaosHarness.Profile.STANDARD,
+            Duration.ofMinutes(15));
+        assertTrue(failures.stream().anyMatch(
+            failure -> failure.contains("PACKET_LOSS") && failure.contains("minimum 5")));
     }
 
     @Test

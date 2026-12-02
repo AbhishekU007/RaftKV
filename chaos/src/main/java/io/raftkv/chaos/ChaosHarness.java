@@ -170,7 +170,8 @@ public final class ChaosHarness {
         long minimumAcknowledgedWrites = config.minimumAcknowledgedWrites();
         List<String> acceptanceFailures = acceptanceFailures(check, finalReadsComplete.get(),
             acknowledgedWrites.sum(), minimumAcknowledgedWrites, eventCounts,
-            completedEventCount, config.minimumEvents());
+            completedEventCount, config.minimumEvents(), config.profile(),
+            config.duration());
         if (config.mutation().equals("local-read") && !localReadProbeDetected) {
             acceptanceFailures = new ArrayList<>(acceptanceFailures);
             acceptanceFailures.add("local-read mutation probe did not observe a stale read");
@@ -610,7 +611,8 @@ public final class ChaosHarness {
                                            long acknowledgedWrites,
                                            long minimumAcknowledgedWrites,
                                            Map<FaultType, Long> eventCounts,
-                                           long totalEvents, long minimumEvents) {
+                                           long totalEvents, long minimumEvents,
+                                           Profile profile, Duration duration) {
         List<String> failures = new ArrayList<>();
         if (check.outcome() == LinearizabilityChecker.Outcome.NON_LINEARIZABLE) {
             failures.add("history is not linearizable");
@@ -627,11 +629,34 @@ public final class ChaosHarness {
                 failures.add("no completed " + type + " nemesis event");
             }
         }
-        if (totalEvents < minimumEvents) {
-            failures.add("completed nemesis events " + totalEvents
-                + " below minimum " + minimumEvents);
+        if (profile == Profile.STRESS) {
+            if (totalEvents < minimumEvents) {
+                failures.add("completed nemesis events " + totalEvents
+                    + " below minimum " + minimumEvents);
+            }
+        } else {
+            long scheduled = standardScheduledEvents(duration);
+            long perTypeMinimum = (scheduled + FaultType.values().length - 1L)
+                / FaultType.values().length;
+            for (FaultType type : FaultType.values()) {
+                long completed = eventCounts.getOrDefault(type, 0L);
+                if (completed < perTypeMinimum) {
+                    failures.add(type + " completed " + completed
+                        + " below standard-profile minimum " + perTypeMinimum);
+                }
+            }
+            long completionMinimum = (scheduled * 80L + 99L) / 100L;
+            if (totalEvents < completionMinimum) {
+                failures.add("completed nemesis events " + totalEvents
+                    + " below standard-profile 80% scheduled minimum "
+                    + completionMinimum + " (scheduled " + scheduled + ")");
+            }
         }
         return List.copyOf(failures);
+    }
+
+    static long standardScheduledEvents(Duration duration) {
+        return Math.max(1L, duration.toMillis() / 30_000L);
     }
 
     static void requireUniqueWriteValues(Collection<HistoryOperation> history) {
@@ -865,8 +890,20 @@ public final class ChaosHarness {
             .append("; limits: 4096 operations/key, 25000 states, 10 seconds\n")
             .append("- Nemesis events: ").append(completedEvents).append(" completed, ")
             .append(events.size()).append(" recorded (").append(incompleteEvents)
-            .append(" incomplete; required completed minimum: ")
-            .append(config.minimumEvents()).append(")\n")
+            .append(" incomplete");
+        if (config.profile() == Profile.STRESS) {
+            report.append("; required completed minimum: ").append(config.minimumEvents());
+        } else {
+            long scheduled = standardScheduledEvents(config.duration());
+            long perType = (scheduled + FaultType.values().length - 1L)
+                / FaultType.values().length;
+            long completionMinimum = (scheduled * 80L + 99L) / 100L;
+            report.append("; standard schedule: ").append(scheduled)
+                .append(" nominal events, ").append(perType)
+                .append(" minimum/type, ").append(completionMinimum)
+                .append(" minimum completions (80%)");
+        }
+        report.append(")\n")
             .append("- Nodes restarted: ").append(restartedNodes).append('\n')
             .append("- Nemesis action counts:\n");
         for (FaultType type : FaultType.values()) {
