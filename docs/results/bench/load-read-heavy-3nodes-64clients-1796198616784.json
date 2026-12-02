@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-02T08:03:36.781359600Z",
+  "scenario" : "read-heavy",
+  "endpoints" : [ "127.0.0.1:27001", "127.0.0.1:27002", "127.0.0.1:27003" ],
+  "clients" : 64,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.0055129,
+    "operations" : 18763,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 33.436,
+    "p95Millis" : 51.0598,
+    "p99Millis" : 64.6404
+  }, {
+    "seconds" : 10.0214003,
+    "operations" : 18924,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 33.7084,
+    "p95Millis" : 49.9805,
+    "p99Millis" : 60.0696
+  }, {
+    "seconds" : 10.0143429,
+    "operations" : 19257,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 33.2253,
+    "p95Millis" : 50.6542,
+    "p99Millis" : 63.7408
+  }, {
+    "seconds" : 10.0136633,
+    "operations" : 18953,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 33.9381,
+    "p95Millis" : 51.9041,
+    "p99Millis" : 60.3325
+  }, {
+    "seconds" : 10.0103963,
+    "operations" : 18852,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 34.1034,
+    "p95Millis" : 50.1172,
+    "p99Millis" : 59.1187
+  } ],
+  "summary" : {
+    "p95LatencyMs" : {
+      "median" : 50.6542,
+      "min" : 49.9805,
+      "max" : 51.9041,
+      "spreadMaxMinusMin" : 1.9236000000000004
+    },
+    "throughputOpsPerSecond" : {
+      "median" : 1888.3588553986813,
+      "min" : 1875.2661845051443,
+      "max" : 1922.9419435997143,
+      "spreadMaxMinusMin" : 47.67575909456991
+    },
+    "p50LatencyMs" : {
+      "median" : 33.7084,
+      "min" : 33.2253,
+      "max" : 34.1034,
+      "spreadMaxMinusMin" : 0.8781000000000034
+    },
+    "p99LatencyMs" : {
+      "median" : 60.3325,
+      "min" : 59.1187,
+      "max" : 64.6404,
+      "spreadMaxMinusMin" : 5.521700000000003
+    }
+  }
+}

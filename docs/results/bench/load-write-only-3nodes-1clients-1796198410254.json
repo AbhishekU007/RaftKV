@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-02T08:00:10.251099800Z",
+  "scenario" : "write-only",
+  "endpoints" : [ "127.0.0.1:27001", "127.0.0.1:27002", "127.0.0.1:27003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.0217662,
+    "operations" : 275,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 35.0248,
+    "p95Millis" : 41.9475,
+    "p99Millis" : 49.5384
+  }, {
+    "seconds" : 10.0046865,
+    "operations" : 278,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 35.0173,
+    "p95Millis" : 41.9002,
+    "p99Millis" : 48.1245
+  }, {
+    "seconds" : 10.0297871,
+    "operations" : 278,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 35.0012,
+    "p95Millis" : 40.3523,
+    "p99Millis" : 48.1707
+  }, {
+    "seconds" : 10.0096889,
+    "operations" : 281,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 34.9916,
+    "p95Millis" : 39.9719,
+    "p99Millis" : 46.2182
+  }, {
+    "seconds" : 10.0297806,
+    "operations" : 280,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 35.0053,
+    "p95Millis" : 40.3167,
+    "p99Millis" : 43.9673
+  } ],
+  "summary" : {
+    "p99LatencyMs" : {
+      "min" : 43.9673,
+      "max" : 49.5384,
+      "spreadMaxMinusMin" : 5.571100000000001,
+      "median" : 48.1245
+    },
+    "p95LatencyMs" : {
+      "min" : 39.9719,
+      "max" : 41.9475,
+      "spreadMaxMinusMin" : 1.9756,
+      "median" : 40.3523
+    },
+    "throughputOpsPerSecond" : {
+      "min" : 27.440272953084857,
+      "max" : 28.07280054428065,
+      "spreadMaxMinusMin" : 0.6325275911957924,
+      "median" : 27.786977632932327
+    },
+    "p50LatencyMs" : {
+      "min" : 34.9916,
+      "max" : 35.0248,
+      "spreadMaxMinusMin" : 0.033200000000000784,
+      "median" : 35.0053
+    }
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-02T08:10:26.918621900Z",
+  "scenario" : "mixed",
+  "endpoints" : [ "127.0.0.1:27001", "127.0.0.1:27002", "127.0.0.1:27003" ],
+  "clients" : 64,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.0038703,
+    "operations" : 8632,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 73.5066,
+    "p95Millis" : 102.9071,
+    "p99Millis" : 119.8673
+  }, {
+    "seconds" : 10.0175802,
+    "operations" : 8973,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 70.6353,
+    "p95Millis" : 101.4311,
+    "p99Millis" : 112.8423
+  }, {
+    "seconds" : 10.0260908,
+    "operations" : 8829,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 70.7793,
+    "p95Millis" : 109.2652,
+    "p99Millis" : 127.3246
+  }, {
+    "seconds" : 10.0565413,
+    "operations" : 8258,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 77.6599,
+    "p95Millis" : 110.3587,
+    "p99Millis" : 135.8352
+  }, {
+    "seconds" : 10.0473123,
+    "operations" : 8552,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 75.8886,
+    "p95Millis" : 108.2196,
+    "p99Millis" : 121.1446
+  } ],
+  "summary" : {
+    "p50LatencyMs" : {
+      "median" : 73.5066,
+      "spreadMaxMinusMin" : 7.024599999999992,
+      "max" : 77.6599,
+      "min" : 70.6353
+    },
+    "throughputOpsPerSecond" : {
+      "median" : 862.8660449546211,
+      "spreadMaxMinusMin" : 74.56822584415443,
+      "max" : 895.7252970133446,
+      "min" : 821.1570711691902
+    },
+    "p95LatencyMs" : {
+      "median" : 108.2196,
+      "spreadMaxMinusMin" : 8.927599999999998,
+      "max" : 110.3587,
+      "min" : 101.4311
+    },
+    "p99LatencyMs" : {
+      "median" : 121.1446,
+      "spreadMaxMinusMin" : 22.99289999999999,
+      "max" : 135.8352,
+      "min" : 112.8423
+    }
+  }
+}

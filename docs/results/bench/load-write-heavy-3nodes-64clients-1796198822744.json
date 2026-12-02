@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-02T08:07:02.741132700Z",
+  "scenario" : "write-heavy",
+  "endpoints" : [ "127.0.0.1:27001", "127.0.0.1:27002", "127.0.0.1:27003" ],
+  "clients" : 64,
+  "warmupSecondsDiscardedPerRun" : 30,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.1413484,
+    "operations" : 5076,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 127.8135,
+    "p95Millis" : 170.9501,
+    "p99Millis" : 228.5117
+  }, {
+    "seconds" : 10.1089768,
+    "operations" : 5162,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 125.4812,
+    "p95Millis" : 155.9202,
+    "p99Millis" : 202.9323
+  }, {
+    "seconds" : 10.0911649,
+    "operations" : 5034,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 127.4218,
+    "p95Millis" : 168.4976,
+    "p99Millis" : 216.2567
+  }, {
+    "seconds" : 10.0652027,
+    "operations" : 4484,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 142.2708,
+    "p95Millis" : 180.1814,
+    "p99Millis" : 252.2386
+  }, {
+    "seconds" : 10.0428071,
+    "operations" : 5019,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 124.6857,
+    "p95Millis" : 180.3084,
+    "p99Millis" : 212.7329
+  } ],
+  "summary" : {
+    "p95LatencyMs" : {
+      "spreadMaxMinusMin" : 24.388200000000012,
+      "max" : 180.3084,
+      "min" : 155.9202,
+      "median" : 170.9501
+    },
+    "p99LatencyMs" : {
+      "spreadMaxMinusMin" : 49.30629999999999,
+      "max" : 252.2386,
+      "min" : 202.9323,
+      "median" : 216.2567
+    },
+    "p50LatencyMs" : {
+      "spreadMaxMinusMin" : 17.58510000000001,
+      "max" : 142.2708,
+      "min" : 124.6857,
+      "median" : 127.4218
+    },
+    "throughputOpsPerSecond" : {
+      "spreadMaxMinusMin" : 65.14000965430324,
+      "max" : 510.63526033614,
+      "min" : 445.49525068183675,
+      "median" : 499.7606695044457
+    }
+  }
+}
