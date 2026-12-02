@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T21:47:13.575844192Z",
+  "scenario" : "read-only",
+  "endpoints" : [ "n1:7001", "n2:7002", "n3:7003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 5,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.016126618,
+    "operations" : 326,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 30.003874,
+    "p95Millis" : 35.21263,
+    "p99Millis" : 36.363953
+  }, {
+    "seconds" : 10.019692107,
+    "operations" : 332,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.989298,
+    "p95Millis" : 30.514557,
+    "p99Millis" : 35.115009
+  }, {
+    "seconds" : 10.009467208,
+    "operations" : 333,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.999826,
+    "p95Millis" : 30.273981,
+    "p99Millis" : 34.784612
+  }, {
+    "seconds" : 10.009468541,
+    "operations" : 333,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.994788,
+    "p95Millis" : 30.244174,
+    "p99Millis" : 32.777797
+  }, {
+    "seconds" : 10.009638105,
+    "operations" : 333,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 29.994879,
+    "p95Millis" : 30.271268,
+    "p99Millis" : 32.6224
+  } ],
+  "summary" : {
+    "p99LatencyMs" : {
+      "spreadMaxMinusMin" : 3.7415530000000032,
+      "max" : 36.363953,
+      "min" : 32.6224,
+      "median" : 34.784612
+    },
+    "p50LatencyMs" : {
+      "spreadMaxMinusMin" : 0.014575999999998146,
+      "max" : 30.003874,
+      "min" : 29.989298,
+      "median" : 29.994879
+    },
+    "throughputOpsPerSecond" : {
+      "spreadMaxMinusMin" : 0.7209921443431426,
+      "max" : 33.268504015263865,
+      "min" : 32.54751187092072,
+      "median" : 33.26793601395642
+    },
+    "p95LatencyMs" : {
+      "spreadMaxMinusMin" : 4.968455999999996,
+      "max" : 35.21263,
+      "min" : 30.244174,
+      "median" : 30.273981
+    }
+  }
+}

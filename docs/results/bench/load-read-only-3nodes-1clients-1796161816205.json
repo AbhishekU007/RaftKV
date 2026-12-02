@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T21:50:16.202269185Z",
+  "scenario" : "read-only",
+  "endpoints" : [ "n1:7001", "n2:7002", "n3:7003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 5,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.001016247,
+    "operations" : 1973,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.973321,
+    "p95Millis" : 5.446836,
+    "p99Millis" : 8.00454
+  }, {
+    "seconds" : 10.00484434,
+    "operations" : 1989,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.978058,
+    "p95Millis" : 5.271979,
+    "p99Millis" : 6.032016
+  }, {
+    "seconds" : 10.004853084,
+    "operations" : 1993,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.984827,
+    "p95Millis" : 5.267473,
+    "p99Millis" : 5.623996
+  }, {
+    "seconds" : 10.00473578,
+    "operations" : 1996,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.97612,
+    "p95Millis" : 5.270721,
+    "p99Millis" : 5.469164
+  }, {
+    "seconds" : 10.004632885,
+    "operations" : 1991,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.972655,
+    "p95Millis" : 5.260279,
+    "p99Millis" : 6.049582
+  } ],
+  "summary" : {
+    "p99LatencyMs" : {
+      "max" : 8.00454,
+      "min" : 5.469164,
+      "median" : 6.032016,
+      "spreadMaxMinusMin" : 2.5353760000000003
+    },
+    "p50LatencyMs" : {
+      "max" : 4.984827,
+      "min" : 4.972655,
+      "median" : 4.97612,
+      "spreadMaxMinusMin" : 0.012172000000000516
+    },
+    "throughputOpsPerSecond" : {
+      "max" : 199.50551857552404,
+      "min" : 197.2799514841144,
+      "median" : 199.00780197393522,
+      "spreadMaxMinusMin" : 2.22556709140963
+    },
+    "p95LatencyMs" : {
+      "max" : 5.446836,
+      "min" : 5.260279,
+      "median" : 5.270721,
+      "spreadMaxMinusMin" : 0.18655700000000053
+    }
+  }
+}

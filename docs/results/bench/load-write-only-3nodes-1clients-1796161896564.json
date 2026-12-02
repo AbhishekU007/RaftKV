@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T21:51:36.561070442Z",
+  "scenario" : "write-only",
+  "endpoints" : [ "n1:7001", "n2:7002", "n3:7003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 5,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.004041447,
+    "operations" : 988,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 9.990491,
+    "p95Millis" : 14.595459,
+    "p99Millis" : 20.475835
+  }, {
+    "seconds" : 10.004129006,
+    "operations" : 1258,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 9.672661,
+    "p95Millis" : 10.73149,
+    "p99Millis" : 17.650137
+  }, {
+    "seconds" : 10.004641812,
+    "operations" : 1231,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 9.76207,
+    "p95Millis" : 12.256598,
+    "p99Millis" : 20.436252
+  }, {
+    "seconds" : 10.00479972,
+    "operations" : 1355,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 5.123881,
+    "p95Millis" : 10.361022,
+    "p99Millis" : 16.831826
+  }, {
+    "seconds" : 10.008982688,
+    "operations" : 1273,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 9.634447,
+    "p95Millis" : 10.369714,
+    "p99Millis" : 19.690655
+  } ],
+  "summary" : {
+    "p95LatencyMs" : {
+      "median" : 10.73149,
+      "min" : 10.361022,
+      "max" : 14.595459,
+      "spreadMaxMinusMin" : 4.234437
+    },
+    "throughputOpsPerSecond" : {
+      "median" : 125.7480785429208,
+      "min" : 98.76008663441516,
+      "max" : 135.43499499458247,
+      "spreadMaxMinusMin" : 36.67490836016731
+    },
+    "p50LatencyMs" : {
+      "median" : 9.672661,
+      "min" : 5.123881,
+      "max" : 9.990491,
+      "spreadMaxMinusMin" : 4.8666100000000005
+    },
+    "p99LatencyMs" : {
+      "median" : 19.690655,
+      "min" : 16.831826,
+      "max" : 20.475835,
+      "spreadMaxMinusMin" : 3.6440090000000005
+    }
+  }
+}

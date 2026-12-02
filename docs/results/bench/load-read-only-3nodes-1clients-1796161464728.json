@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T21:44:24.726813Z",
+  "scenario" : "read-only",
+  "endpoints" : [ "127.0.0.1:17001", "127.0.0.1:17002", "127.0.0.1:17003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 5,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.0011465,
+    "operations" : 1318,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 5.6035,
+    "p95Millis" : 13.6275,
+    "p99Millis" : 17.3834
+  }, {
+    "seconds" : 10.0013081,
+    "operations" : 1876,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.9862,
+    "p95Millis" : 8.307,
+    "p99Millis" : 11.126
+  }, {
+    "seconds" : 10.0048497,
+    "operations" : 1896,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.993,
+    "p95Millis" : 7.3879,
+    "p99Millis" : 10.6018
+  }, {
+    "seconds" : 10.0050536,
+    "operations" : 1950,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.9729,
+    "p95Millis" : 5.5113,
+    "p99Millis" : 10.1074
+  }, {
+    "seconds" : 10.0050509,
+    "operations" : 1965,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 4.961,
+    "p95Millis" : 5.4446,
+    "p99Millis" : 9.9098
+  } ],
+  "summary" : {
+    "p50LatencyMs" : {
+      "median" : 4.9862,
+      "min" : 4.961,
+      "max" : 5.6035,
+      "spreadMaxMinusMin" : 0.6425000000000001
+    },
+    "p99LatencyMs" : {
+      "median" : 10.6018,
+      "min" : 9.9098,
+      "max" : 17.3834,
+      "spreadMaxMinusMin" : 7.473600000000001
+    },
+    "p95LatencyMs" : {
+      "median" : 7.3879,
+      "min" : 5.4446,
+      "max" : 13.6275,
+      "spreadMaxMinusMin" : 8.1829
+    },
+    "throughputOpsPerSecond" : {
+      "median" : 189.50809425952696,
+      "min" : 131.78489086226264,
+      "max" : 196.40079991996842,
+      "spreadMaxMinusMin" : 64.61590905770578
+    }
+  }
+}

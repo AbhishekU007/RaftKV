@@ -1,0 +1,80 @@
+{
+  "generatedAt" : "2026-12-01T21:48:38.633131693Z",
+  "scenario" : "write-only",
+  "endpoints" : [ "n1:7001", "n2:7002", "n3:7003" ],
+  "clients" : 1,
+  "warmupSecondsDiscardedPerRun" : 5,
+  "durationSecondsPerRun" : 10,
+  "runs" : [ {
+    "seconds" : 10.015985091,
+    "operations" : 276,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 35.012966,
+    "p95Millis" : 40.992176,
+    "p99Millis" : 51.323005
+  }, {
+    "seconds" : 10.009891459,
+    "operations" : 280,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 35.010161,
+    "p95Millis" : 40.141105,
+    "p99Millis" : 45.118247
+  }, {
+    "seconds" : 10.020688762,
+    "operations" : 283,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 34.982995,
+    "p95Millis" : 39.475364,
+    "p99Millis" : 46.663009
+  }, {
+    "seconds" : 10.019340404,
+    "operations" : 282,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 34.972869,
+    "p95Millis" : 39.918046,
+    "p99Millis" : 45.02741
+  }, {
+    "seconds" : 10.004656889,
+    "operations" : 282,
+    "errors" : 0,
+    "unknownOutcomes" : 0,
+    "errorBreakdown" : { },
+    "p50Millis" : 34.978809,
+    "p95Millis" : 36.020473,
+    "p99Millis" : 44.858974
+  } ],
+  "summary" : {
+    "p95LatencyMs" : {
+      "median" : 39.918046,
+      "min" : 36.020473,
+      "max" : 40.992176,
+      "spreadMaxMinusMin" : 4.971702999999998
+    },
+    "throughputOpsPerSecond" : {
+      "median" : 28.14556533955247,
+      "min" : 27.55595156067111,
+      "max" : 28.24157168449136,
+      "spreadMaxMinusMin" : 0.6856201238202466
+    },
+    "p50LatencyMs" : {
+      "median" : 34.982995,
+      "min" : 34.972869,
+      "max" : 35.012966,
+      "spreadMaxMinusMin" : 0.04009699999999583
+    },
+    "p99LatencyMs" : {
+      "median" : 45.118247,
+      "min" : 44.858974,
+      "max" : 51.323005,
+      "spreadMaxMinusMin" : 6.4640309999999985
+    }
+  }
+}
