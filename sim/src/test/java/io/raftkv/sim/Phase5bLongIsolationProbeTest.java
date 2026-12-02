@@ -2,14 +2,45 @@ package io.raftkv.sim;
 
 import org.junit.jupiter.api.Test;
 
+import io.raftkv.checker.LinearizabilityChecker;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class Phase5bLongIsolationProbeTest {
+    private static final LinearizabilityChecker.Limits STANDARD_LIMITS =
+        ElectionSimulation.CLIENT_HISTORY_LIMITS;
+    private static final LinearizabilityChecker.Limits LARGE_LIMITS =
+        new LinearizabilityChecker.Limits(4096, 5_000_000, Duration.ofSeconds(120));
+
+    @Test
+    void seed113LargeBudgetRecheck() {
+        long seed = 113;
+        int size = 3 + (int) (seed % 3) * 2;
+        int writes = 20 + new Random(seed).nextInt(181);
+        ElectionSimulation simulation =
+            new ElectionSimulation(size, seed, io.raftkv.sim.SimulationMutation.NONE, true);
+        ElectionSimulation.WorkloadCoverage coverage =
+            simulation.runFaultedWorkload(writes, LARGE_LIMITS);
+
+        LinearizabilityChecker.CheckResult result =
+            new LinearizabilityChecker().check(
+                simulation.clientHistory(), LARGE_LIMITS);
+        assertEquals(LinearizabilityChecker.Outcome.LINEARIZABLE, result.outcome(),
+            "seed=113 must not become non-linearizable under a larger budget");
+        assertTrue(coverage.historyChecked());
+        assertEquals(0, coverage.historyViolations());
+        System.out.printf("SEED113_LARGE_BUDGET verdict=%s operations=%d partitions=%d "
+            + "exploredStates=%d%s",
+            result.outcome(), result.operationCount(), result.keyPartitions(),
+            result.exploredStates(), System.lineSeparator());
+    }
+
     @Test
     void isolatedLeaderWriteCanBeLostAfterMajorityElectsNewLeader() throws Exception {
         int seedCount = Integer.getInteger("raftkv.isolationProbeSeeds",
@@ -29,7 +60,7 @@ final class Phase5bLongIsolationProbeTest {
             ElectionSimulation simulation =
                 new ElectionSimulation(size, seed, SimulationMutation.NONE, true);
             ElectionSimulation.WorkloadCoverage coverage =
-                simulation.runFaultedWorkload(writes);
+                simulation.runFaultedWorkload(writes, STANDARD_LIMITS);
 
             assertTrue(coverage.majorityLeaderElectedDuringLongIsolation(),
                 "seed=" + seed + " did not elect a leader while original leader was isolated");

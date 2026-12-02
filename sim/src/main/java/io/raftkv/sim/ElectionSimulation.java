@@ -33,6 +33,8 @@ import java.util.OptionalLong;
 public final class ElectionSimulation {
     private static final String CLIENT_WRITE_PREFIX = "SIM_WRITE:";
     private static final String CLIENT_PREFIX = "SIM_CLIENT:";
+    public static final LinearizabilityChecker.Limits CLIENT_HISTORY_LIMITS =
+        new LinearizabilityChecker.Limits(4096, 5_000_000, Duration.ofSeconds(120));
     private static final long FAULTED_WORKLOAD_MILLIS = 6_000;
     private static final long RECOVERY_MILLIS = 1_500;
     private static final int WORKLOAD_TICK_MILLIS = 10;
@@ -63,6 +65,8 @@ public final class ElectionSimulation {
     private boolean partitionExercised;
     private boolean clientHistoryChecked;
     private long clientHistoryViolations;
+    private LinearizabilityChecker.Limits clientHistoryLimits =
+        CLIENT_HISTORY_LIMITS;
     private int requestedWrites;
     private int submittedWrites;
     private int walRecoveries;
@@ -105,6 +109,13 @@ public final class ElectionSimulation {
 
     /** Drives 20-200 unique writes while partition, crash/restart, and message faults are active. */
     public WorkloadCoverage runFaultedWorkload(int writeCount) {
+        return runFaultedWorkload(writeCount, clientHistoryLimits);
+    }
+
+    /** Drives a faulted workload with explicit linearizability-search limits. */
+    public WorkloadCoverage runFaultedWorkload(int writeCount,
+                                               LinearizabilityChecker.Limits limits) {
+        clientHistoryLimits = Objects.requireNonNull(limits, "limits");
         if (workloadStarted) throw new IllegalStateException("Workload already started");
         if (writeCount < 20 || writeCount > 200) {
             throw new IllegalArgumentException("writeCount must be between 20 and 200");
@@ -307,7 +318,7 @@ public final class ElectionSimulation {
         }
         LinearizabilityChecker.CheckResult historyResult =
             new LinearizabilityChecker().check(clientHistory,
-                new LinearizabilityChecker.Limits(4096, 25_000, Duration.ofSeconds(10)));
+                clientHistoryLimits);
         clientHistoryChecked = historyResult.conclusive();
         if (historyResult.outcome() == LinearizabilityChecker.Outcome.NON_LINEARIZABLE) {
             clientHistoryViolations++;
