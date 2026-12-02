@@ -7,7 +7,8 @@ public enum SimulationMutation {
     DISABLE_DEDUPE,
     SKIP_COMMITTED_APPLY,
     ACK_DELETE_WITHOUT_APPLY,
-    READ_BEFORE_APPLY;
+    READ_BEFORE_APPLY,
+    VOTE_FRESHNESS_INDEX_ONLY;
 
     public static SimulationMutation fromProperty() {
         String configured = System.getProperty("raftkv.simulationMutation", "none");
@@ -18,6 +19,7 @@ public enum SimulationMutation {
             case "skip-apply" -> SKIP_COMMITTED_APPLY;
             case "delete-no-apply" -> ACK_DELETE_WITHOUT_APPLY;
             case "read-before-apply" -> READ_BEFORE_APPLY;
+            case "vote-freshness-index-only" -> VOTE_FRESHNESS_INDEX_ONLY;
             default -> throw new IllegalArgumentException(
                 "Unknown raftkv.simulationMutation: " + configured);
         };
@@ -31,6 +33,7 @@ public enum SimulationMutation {
             case SKIP_COMMITTED_APPLY -> "skip-apply";
             case ACK_DELETE_WITHOUT_APPLY -> "delete-no-apply";
             case READ_BEFORE_APPLY -> "read-before-apply";
+            case VOTE_FRESHNESS_INDEX_ONLY -> "vote-freshness-index-only";
         };
     }
 }

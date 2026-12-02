@@ -1,6 +1,7 @@
 package io.raftkv.sim;
 
 import io.raftkv.core.LogEntry;
+import io.raftkv.core.LogFreshnessPolicy;
 import io.raftkv.core.MessageTypes.RequestVote;
 import io.raftkv.core.RaftNode;
 import io.raftkv.core.SnapshotStateMachine;
@@ -46,6 +47,7 @@ public final class ElectionSimulation {
     private final SimulatedTransport transport;
     private final long seed;
     private final SimulationMutation mutation;
+    private final boolean longIsolationProbe;
     private final List<String> eventLog = new ArrayList<>();
     private final List<HistoryOperation> clientHistory = new ArrayList<>();
     private final List<ClientCall> clientCalls = new ArrayList<>();
@@ -54,6 +56,7 @@ public final class ElectionSimulation {
         new LinkedHashMap<>();
     private final Set<String> invariantViolations = new LinkedHashSet<>();
     private final Map<String, String> unknownWriteProbes = new LinkedHashMap<>();
+    private final Map<String, String> longIsolationWriteProbes = new LinkedHashMap<>();
     private Map<String, InvariantState> lastValidatedState = Map.of();
     private boolean workloadStarted;
     private boolean leaderChangeDuringReplication;
@@ -66,13 +69,21 @@ public final class ElectionSimulation {
     private int snapshotCrashRecoveries;
     private String mutationTargetNode;
     private String isolatedNodeId;
+    private long isolatedLeaderTerm;
+    private boolean majorityLeaderElectedDuringLongIsolation;
 
     public ElectionSimulation(int size, long seed) {
-        this(size, seed, SimulationMutation.NONE);
+        this(size, seed, SimulationMutation.NONE, false);
     }
 
     public ElectionSimulation(int size, long seed, SimulationMutation mutation) {
+        this(size, seed, mutation, false);
+    }
+
+    public ElectionSimulation(int size, long seed, SimulationMutation mutation,
+                              boolean longIsolationProbe) {
         this.mutation = Objects.requireNonNull(mutation, "mutation");
+        this.longIsolationProbe = longIsolationProbe;
         this.seed = seed;
         this.clock = new SimulatedClock();
         this.transport = new SimulatedTransport(clock, seed);
@@ -98,13 +109,29 @@ public final class ElectionSimulation {
         if (writeCount < 20 || writeCount > 200) {
             throw new IllegalArgumentException("writeCount must be between 20 and 200");
         }
+        if (longIsolationProbe) {
+            for (int waited = 0; waited < 3_000 && currentLeader() == null;
+                 waited += WORKLOAD_TICK_MILLIS) {
+                step(WORKLOAD_TICK_MILLIS);
+            }
+            if (currentLeader() == null) {
+                throw new AssertionError("seed=" + seed
+                    + " had no elected leader before long isolation probe; nodes="
+                    + nodes.values().stream().map(node -> node.nodeId() + ":"
+                        + node.role() + "/t" + node.currentTerm()).toList()
+                    + ", traceTail=" + String.join("\n", eventLog.stream()
+                        .skip(Math.max(0, eventLog.size() - 30L)).toList()));
+            }
+        }
         workloadStarted = true;
         requestedWrites = writeCount;
         storages.values().forEach(InMemoryStorage::armCrashAfterSnapshotDurable);
 
         Random workloadRandom = new Random(seed ^ 0x5EED5EEDC0FFEE1L);
         int partitionAt = (85 + workloadRandom.nextInt(66)) * WORKLOAD_TICK_MILLIS;
-        int partitionDuration = (50 + workloadRandom.nextInt(26)) * WORKLOAD_TICK_MILLIS;
+        int partitionDuration = longIsolationProbe
+            ? 1_100 + workloadRandom.nextInt(401)
+            : (50 + workloadRandom.nextInt(26)) * WORKLOAD_TICK_MILLIS;
         int crashAt = (260 + workloadRandom.nextInt(151)) * WORKLOAD_TICK_MILLIS;
         int crashDuration = (25 + workloadRandom.nextInt(36)) * WORKLOAD_TICK_MILLIS;
         List<Integer> writeTimes = new ArrayList<>(writeCount);
@@ -159,6 +186,14 @@ public final class ElectionSimulation {
                 callId++, type, key, null, value, CLIENT_TIMEOUT_MILLIS,
                 clientId, null, false));
         }
+        if (longIsolationProbe) {
+            String clientId = "SIM_LONG_ISOLATION_PROBE:" + seed;
+            longIsolationWriteProbes.put(clientId, "PUT");
+            schedule.add(new ScheduledCall(partitionAt + 20, callId++,
+                HistoryOperation.Type.PUT, "sim-long-isolation-probe",
+                null, "unretried-probe-" + seed, 100,
+                clientId, "@isolated", false));
+        }
         schedule.sort(Comparator.comparingInt(ScheduledCall::scheduledAt)
             .thenComparingInt(ScheduledCall::id));
         int nextCall = 0;
@@ -168,8 +203,24 @@ public final class ElectionSimulation {
         for (int elapsed = 0; elapsed < FAULTED_WORKLOAD_MILLIS;
              elapsed += WORKLOAD_TICK_MILLIS) {
             if (elapsed == partitionAt) {
+                if (longIsolationProbe) {
+                    for (int waited = 0; waited < 500 && currentLeader() == null;
+                         waited += WORKLOAD_TICK_MILLIS) {
+                        step(WORKLOAD_TICK_MILLIS);
+                    }
+                    if (currentLeader() == null) {
+                        throw new AssertionError("seed=" + seed
+                            + " had no leader to isolate for long probe");
+                    }
+                }
                 partitionedNode = isolateCurrentLeader(workloadRandom);
                 isolatedNodeId = partitionedNode;
+                isolatedLeaderTerm = nodes.get(partitionedNode).currentTerm();
+                if (longIsolationProbe
+                    && nodes.get(partitionedNode).role() != RaftNode.Role.LEADER) {
+                    throw new AssertionError("seed=" + seed
+                        + " did not isolate the current leader for long probe");
+                }
             }
             if (elapsed == partitionAt + partitionDuration) {
                 transport.heal();
@@ -194,6 +245,12 @@ public final class ElectionSimulation {
             }
             advanceClientCalls();
             step(WORKLOAD_TICK_MILLIS);
+            if (longIsolationProbe && partitionedNode != null
+                && !majorityLeaderElectedDuringLongIsolation) {
+                RaftNode majorityLeader = currentLeaderExcept(partitionedNode);
+                majorityLeaderElectedDuringLongIsolation = majorityLeader != null
+                    && majorityLeader.currentTerm() > isolatedLeaderTerm;
+            }
             advanceClientCalls();
         }
 
@@ -236,6 +293,10 @@ public final class ElectionSimulation {
                 + ", traceTail=" + String.join("\n", eventLog.stream()
                     .skip(Math.max(0, eventLog.size() - 40L)).toList()));
         }
+        if (longIsolationProbe && !majorityLeaderElectedDuringLongIsolation) {
+            throw new AssertionError("seed=" + seed
+                + " failed to elect a majority-side leader before long partition healed");
+        }
         if (committedClientWriteCount() == 0) {
             throw new AssertionError("seed=" + seed + " committed no client writes");
         }
@@ -274,8 +335,14 @@ public final class ElectionSimulation {
         SimulationStateMachine stateMachine =
             new SimulationStateMachine(id, appliedEntries.get(id));
         stateMachines.put(id, stateMachine);
-        return new RaftNode(id, peers, clock, transport, storage,
-            new SeededRandom(seed + id.hashCode())).attachStateMachine(stateMachine);
+        SeededRandom random = new SeededRandom(seed + id.hashCode());
+        LogFreshnessPolicy freshnessPolicy =
+            (candidateTerm, candidateIndex, localTerm, localIndex) ->
+                candidateIndex >= localIndex;
+        RaftNode node = mutation == SimulationMutation.VOTE_FRESHNESS_INDEX_ONLY
+            ? new RaftNode(id, peers, clock, transport, storage, random, freshnessPolicy)
+            : new RaftNode(id, peers, clock, transport, storage, random);
+        return node.attachStateMachine(stateMachine);
     }
 
     private void step(long elapsedMillis) {
@@ -349,6 +416,7 @@ public final class ElectionSimulation {
                 runCanaryCall(HistoryOperation.Type.GET, "mutation-read-before-apply",
                     null, null, null, null);
             }
+            case VOTE_FRESHNESS_INDEX_ONLY -> { }
         }
     }
 
@@ -1135,6 +1203,7 @@ public final class ElectionSimulation {
         ProbeStats putProbes = probeStats("PUT");
         ProbeStats casProbes = probeStats("CAS");
         ProbeStats deleteProbes = probeStats("DELETE");
+        ProbeStats longIsolationProbes = probeStats(longIsolationWriteProbes, "PUT");
         return new WorkloadCoverage(requestedWrites, submittedWrites,
             maximumCommitIndex(), committedClientWriteCount(), truncations,
             leaderChangeDuringReplication, walRecoveries > 0, transport.seededDropCount(),
@@ -1144,13 +1213,19 @@ public final class ElectionSimulation {
             clientHistoryChecked, clientHistoryViolations, invariantViolations.size(),
             putProbes.unknown(), casProbes.unknown(), deleteProbes.unknown(),
             putProbes.committed(), casProbes.committed(), deleteProbes.committed(),
-            putProbes.lost(), casProbes.lost(), deleteProbes.lost());
+            putProbes.lost(), casProbes.lost(), deleteProbes.lost(),
+            majorityLeaderElectedDuringLongIsolation, longIsolationProbes.unknown(),
+            longIsolationProbes.committed(), longIsolationProbes.lost());
     }
 
     private ProbeStats probeStats(String type) {
+        return probeStats(unknownWriteProbes, type);
+    }
+
+    private ProbeStats probeStats(Map<String, String> probes, String type) {
         int unknown = 0;
         int committed = 0;
-        for (Map.Entry<String, String> probe : unknownWriteProbes.entrySet()) {
+        for (Map.Entry<String, String> probe : probes.entrySet()) {
             if (!type.equals(probe.getValue())) continue;
             boolean timedOut = clientHistory.stream().anyMatch(operation ->
                 operation.clientId().equals(probe.getKey()) && operation.outcomeUnknown());
@@ -1181,7 +1256,11 @@ public final class ElectionSimulation {
                                    int committedUnknownDeleteProbes,
                                    int lostUnknownPutProbes,
                                    int lostUnknownCasProbes,
-                                   int lostUnknownDeleteProbes) {}
+                                   int lostUnknownDeleteProbes,
+                                   boolean majorityLeaderElectedDuringLongIsolation,
+                                   int longIsolationUnknownProbes,
+                                   int committedLongIsolationProbes,
+                                   int lostLongIsolationProbes) {}
 
     private record ScheduledCall(int scheduledAt, int id, HistoryOperation.Type type,
                                  String key, String expected, String value,
@@ -1453,6 +1532,9 @@ public final class ElectionSimulation {
     public Map<String, RaftNode> nodes() { return Map.copyOf(nodes); }
     public List<String> eventLog() { return List.copyOf(eventLog); }
     public List<HistoryOperation> clientHistory() { return List.copyOf(clientHistory); }
+    public Set<String> invariantViolationNames() {
+        return Set.copyOf(invariantViolations);
+    }
     public long maximumCommitIndex() {
         return nodes.values().stream().mapToLong(RaftNode::commitIndex).max().orElse(0);
     }

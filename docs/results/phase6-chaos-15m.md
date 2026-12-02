@@ -1,0 +1,33 @@
+# Phase 6 Chaos Run
+
+- Started: 2026-11-30T17:53:55.363941900Z
+- Requested duration: 15m
+- Actual chaos duration: 900051 ms
+- Seed: 90440306281302
+- Nodes: 3 (n1, n2, n3); concurrent clients: 4; keys: 8
+- Acknowledged writes: 858
+- Minimum acknowledged writes required: 450
+- Unknown outcomes: 968 (client request failures: 968)
+- Final post-heal reads: 8/8 passed
+- Acknowledged writes lost: 0 (history checker and post-heal reads)
+- History operations: 2422 (completed: 1454, unknown: 968)
+- Linearizability: PASS; histories checked: 1; violations: 0; partitions: 8; explored states: 2447
+- Nemesis events: 615 completed, 615 recorded (0 incomplete; required completed minimum: 200)
+- Nodes restarted: 411
+- Nemesis action counts:
+  - KILL_RESTART: 102
+  - PAUSE_RESUME: 102
+  - PARTITION_HEAL: 103
+  - LATENCY: 102
+  - PACKET_LOSS: 103
+  - RESTART_ALL: 103
+- Operation counts:
+  - CAS: 461
+  - GET: 1053
+  - PUT: 908
+- Acceptance failures:
+  - none
+- Events recorded: 615 (615 completed, 0 incomplete)
+- Result: PASS
+- History CSV: [phase6-chaos-15m-history.csv](./phase6-chaos-15m-history.csv)
+- Nemesis CSV: [phase6-chaos-15m-events.csv](./phase6-chaos-15m-events.csv)

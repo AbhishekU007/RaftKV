@@ -16,7 +16,7 @@ explicitly rather than attributing a unit-test failure to a checker.
 | M7 | Let a deposed leader return a stale GET after a newer PUT completed | No | Yes | `linearizabilityCheckerRejectsStaleReadFromDeposedLeaderMutation` | **CAUGHT**: stale history returned non-linearizable | **PASS**: full checker/simulator focused suite, 0 violations |
 | M8 | Apply the same `(clientId, seq)` retried write twice, bypassing dedupe | Yes — Client Deduplication | No | `invariantCheckerDetectsDuplicateApplyOfRetriedWriteMutation` | **CAUGHT**: injected second state effect rejected by `checkAllInvariants` | **PASS**: ordinary retry path keeps one state effect; focused simulation suite passed |
 | M9 | Forget the current leader's no-op ReadIndex barrier | No | No | `readIndexWaitsForLeaderNoOpCommitAndHeartbeatQuorum` | **CAUGHT**: temporarily set `leaderNoopIndex=0`; focused test failed, 1 test, exit 1 | **PASS**: restored implementation; focused core suite passed |
-| M10 | Compare candidate log freshness by index only, ignoring last-log term | No | No | `higherLastLogTermWinsEvenWhenCandidateLogIsShorter` | **CAUGHT**: temporarily used `candidateIndex >= localIndex`; focused test failed, 1 test, exit 1 | **PASS**: restored lexicographic term-then-index comparison; core suite passed |
+| M10 | Compare candidate log freshness by index only, ignoring last-log term | Yes — Leader Completeness in the simulator | No (1 checker-flagged seed was also invariant-flagged) | `higherLastLogTermWinsEvenWhenCandidateLogIsShorter`; `Phase5bVoteFreshnessMutationTest` | **CAUGHT**: the injected index-only policy triggered an invariant in 13/500 seeds, first at seed 103; a history was also checker-flagged in seed 427 | **PASS**: default policy remains term-then-index; `RaftElectionTest` and the seed-621/731 simulator regressions pass |
 | M11 | Acknowledge a WAL entry that was appended but not fsynced | Yes — Persistence Before Reply | No | `invariantCheckerDetectsAppendReplyForUnsyncedWalEntryMutation` injects a volatile-only suffix and success reply | **CAUGHT**: reply audit rejected success index 1 while durable log ended at 0 | **PASS**: ordinary storage records are forced before reply; focused simulation suite passed |
 
 M1–M6 evidence predates this table and is retained in [DECISIONS.md](../DECISIONS.md)
@@ -49,6 +49,7 @@ was rejected; invariant flags include client deduplication and state-machine saf
 | Skip one committed apply on one node | 500 | 500 | 0 | 1 |
 | Acknowledge DELETE without applying it | 500 | 444 | 56 | 1 |
 | Serve a read before the committed entry is applied | 500 | 500 | 0 | 1 |
+| Vote freshness compares index only, ignoring last-log term | 1 | 13 | 0 | 103 (invariant); 427 (checker) |
 
 The unmutated 500-seed run checked 500 histories with **0 violations**. The refreshed
 5,000-seed unmutated run checked 5,000 histories (917,047 operations, 20,183
@@ -71,6 +72,24 @@ The mutation runs use
 `.\gradlew.bat :sim:test --tests "*Phase5bMutationTest*" -PsimulationSeeds=500 -PsimulationMutation=all`.
 The harness issues actual client calls with repeated request identities; it does not
 inject preconstructed histories.
+
+The vote-freshness fault has its own simulator run:
+`.\gradlew.bat :sim:test --tests "*Phase5bVoteFreshnessMutationTest*" -PsimulationSeeds=500 -PsimulationMutation=vote-freshness-index-only`.
+It was detected by the Leader Completeness invariant in 13 of 500 seeds (first seed
+103), and another invariant was recorded in 12 seeds. The history checker flagged one
+history in seed 427; no safety violation was suppressed in the report. The correct
+default term-then-index vote rule remains unchanged. See [the report](./phase5b-vote-freshness-index-only-500.md)
+and [per-seed CSV](./phase5b-vote-freshness-index-only-500.csv).
+
+## Long Isolation, No-Retry Probe
+
+A separate 500-seed run isolated each current leader for 1.1-1.5 seconds, longer than
+the 150-300 ms election timeout. The original leader's PUT timed out and was not retried;
+all 500 seeds elected a different leader on the majority side before healing. The
+checker accepted all 500 histories with 0 violations. The unknown PUT was later committed
+in 0 seeds and lost in 500, as expected for an unreplicated entry without a retry.
+See [the report](./phase5b-long-isolation-probe-500.md) and
+[per-seed CSV](./phase5b-long-isolation-probe-500.csv).
 
 The 500-seed replay report contains 92,591 recorded operations and 2,009
 outcome-unknown calls, including the 1,500 isolated-leader write probes. The 5,000-seed
