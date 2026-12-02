@@ -1,0 +1,13 @@
+.git
+**/.git
+.gradle/
+**/.gradle/
+gradle-home/
+**/build/
+**/node_modules/
+dashboard/dist/
+dashboard/test-results/
+dashboard/playwright-report/
+docs/results/
+hs_err_pid*.log
+replay_pid*.log

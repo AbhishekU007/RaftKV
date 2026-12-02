@@ -28,6 +28,7 @@ Each decision has an individual record in [`docs/adr/`](adr/). The evidence and 
 | ADR-0022 | Profile-Specific Chaos Event Gates | [record](adr/adr-0022-profile-specific-chaos-event-gates.md) |
 | ADR-0023 | Explicit Large Budget for Simulator Histories | [record](adr/adr-0023-explicit-large-budget-for-simulator-histories.md) |
 | ADR-0024 | Configurable Compose Network and Host Ports | [record](adr/adr-0024-configurable-compose-network-and-host-ports.md) |
+| ADR-0025 | Exclude Generated Artifacts from Docker Context | [record](adr/adr-0025-exclude-generated-artifacts-from-docker-context.md) |
 
 ## Mutation Test Results
 
