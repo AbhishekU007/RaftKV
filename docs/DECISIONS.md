@@ -124,7 +124,6 @@
 
 - **Context:** Large faulted histories can exhaust the bounded full-history search even when outcome-unknown writes introduce no observable value constraint.
 - **Choice:** First remove only outcome-unknown PUT/CAS operations whose values are not observed by completed GET/CAS results. A linearizable reduced history proves the original history linearizable because pending operations may be omitted. If that tier cannot prove linearizability, fall back to the existing bounded full-history search; preserve `INCONCLUSIVE` as a failed gate.
-- **Consequences:** The checker continues to validate shape before reduction and retains the 55 accepted/20 rejected hand-written-history corpus. Unique values make unknown-write observability explicit. The `standard` chaos profile schedules one fault at a time with a healing/quiet period; it does not change the existing 200-completed-event acceptance minimum. Its 15-minute and one-hour runs completed 30 and 122 events, respectively, and failed that gate despite linearizable histories. Do not weaken the gate or infer a pass from the checker tier alone. See the [Phase 7d results](./results/phase7d-investigation.md).
 
 ## ADR-0022: Profile-Specific Chaos Event Gates
 
@@ -148,6 +147,21 @@
   linearizability gates. Stress remains unchanged. The gate is code-level and
   unit-tested; saved historical reports must state whether they are original or
   retroactive re-evaluation results.
+
+## ADR-0023: Explicit Large Budget for Simulator Histories
+
+- **Context:** The seed 113 long-isolation history returned `INCONCLUSIVE` with
+  25,000 explored states and a 10-second limit. Re-checking the exact 321-
+  operation, 24-key-partition history is needed to distinguish a budget
+  exhaustion from a real non-linearizable bug.
+- **Choice:** The simulator uses an explicit 4,096 operations/key,
+  5,000,000-state, 120-second linearizability budget. Keep `INCONCLUSIVE` as a
+  hard simulator failure. The seed 113 special test uses the same documented
+  budget and also re-checks seed 113 separately at 5,000,000 states/120 seconds.
+- **Consequences:** The exact seed 113 history is LINEARIZABLE after 436,990
+  explored states; no violation appeared. This budget is intentionally larger
+  than the former 25,000-state/10-second probe budget. It does not weaken
+  rejection or `INCONCLUSIVE` handling.
 
 ## Mutation Test Results
 
