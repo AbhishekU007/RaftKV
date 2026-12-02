@@ -21,6 +21,20 @@ explicitly rather than attributing a unit-test failure to a checker.
 | M12 | Grant votes to multiple candidates in the same term | Yes — Election Safety (per-voter/per-term grant audit) | Not run after the invariant stop | `doubleVoteMutationIsDetectedAcrossSeeds` | **CAUGHT** in 476/500 seeded runs; first seed 1 | **PASS**: the default vote policy restricts each node to one candidate per term |
 | M13 | Commit a prior-term entry by replica count before the current-term no-op commits | Yes — Current-Term Commit Rule | Not run after the invariant stop | `priorTermCommitMutationIsDetectedAcrossSeeds` | **CAUGHT** in 261/500 seeded 300-entry Figure 8-style scenarios; first seed 2 | **PASS**: the default policy commits only entries from the leader's current term |
 
+### Phase 8b detection scope: rule-level versus end-to-end
+
+- **M12 double vote:** The simulator checks Election Safety at both levels: a transport
+  audit rejects one voter granting to different candidates in a term, and a separate
+  state invariant rejects two leaders observed in the same term. The latter is covered
+  by `electionSafetyCheckerFailsWhenTwoLeadersShareATerm`. The 500-seed mutation report
+  records only the shared `Election Safety` invariant name, not which check fired for
+  each seed. The 476/500 result is therefore invariant-level evidence; it does not
+  establish that the run produced and detected two leaders in one term.
+- **M13 prior-term commit:** The recorded detector is the rule-level `Current-Term
+  Commit Rule`. The per-seed report records no other invariant, zero histories reached
+  the linearizability checker, and therefore no end-to-end `Leader Completeness` or
+  checker detection is claimed.
+
 M1–M6 evidence predates this table and is retained in [DECISIONS.md](../DECISIONS.md)
 and the linked Phase 3 mutation output files. M7–M11 were exercised in the Phase 5
 checker/core/simulator test runs. Source-level mutations M9 and M10 were applied only for

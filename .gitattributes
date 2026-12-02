@@ -1,1 +1,5 @@
 *.sh text eol=lf
+/docs/results/phase5b-long-isolation-probe-500.csv text eol=lf
+/docs/results/phase5b-long-isolation-probe-500.md text eol=lf
+/docs/results/phase5b-vote-freshness-index-only-500.csv text eol=lf
+/docs/results/phase5b-vote-freshness-index-only-500.md text eol=lf
