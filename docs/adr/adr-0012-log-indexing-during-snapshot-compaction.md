@@ -1,0 +1,5 @@
+# ADR-0012: Log Indexing During Snapshot Compaction
+
+- **Context:** Snapshot compaction makes the retained in-memory log a suffix, so its list size is not an absolute Raft index. A durable snapshot may also be recorded before the covered WAL prefix has been physically discarded; during that crash window, the in-memory log still begins at its previous `logStartIndex`, not necessarily at `lastIncludedIndex + 1`.
+- **Choice:** Production assigns a new proposal index from `storage.lastLogIndex() + 1`. Simulator invariant checks map entries in `RaftNode.log()` using the durable WAL `logStartIndex`; the snapshot boundary is not used as the retained-list offset until compaction advances the WAL start.
+- **Consequences:** Writes after snapshot compaction use the correct absolute index, and Leader Completeness and Leader Append-Only checks remain correct during the durable-snapshot/pre-compaction state. The server regression `writeAfterSnapshotUsesTheAbsoluteLogIndex` and simulator seed 731 cover these boundaries.

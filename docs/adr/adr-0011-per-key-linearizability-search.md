@@ -1,0 +1,5 @@
+# ADR-0011: Per-Key Linearizability Search
+
+- **Context:** Simulator and chaos runs need a history oracle for the KV register without treating timeouts as failed operations or making histories intractable.
+- **Choice:** Record invoke/return times, operation arguments, results, client identity and sequence. Search each key independently with a memoized `(completed-operation set, register value, dedupe results)` state. A call with no observed return is an optional pending operation: it may be omitted or linearized after invocation, but no response is fabricated. Repeated writes with the same `(clientId, seq)` must preserve the first applied result and state effect.
+- **Consequences:** Completed responses are checked against PUT/GET/DELETE/CAS semantics, idempotent retry behavior, and real-time precedence. Each configured faulted seed is checked once; the hand-written corpus checks both accepted and rejected examples. See the [500-seed](../results/phase5-linearizability-results-500.md) and [5,000-seed](../results/phase5-linearizability-results-5000.md) totals and the [production-path mutation matrix](../results/mutation-table.md).
