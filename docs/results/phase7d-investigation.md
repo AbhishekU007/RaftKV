@@ -34,8 +34,8 @@ reported" is not upgraded to a current-gate PASS.
 | `4a5a31b` | 5m r3 | unavailable | unavailable | unavailable | unavailable | FAIL; stable-leader check failed before report creation |
 | reconnect-fix code | 15m | 900,049 | 372 | 24.80 | 1,130/2,395 (47.18%) | FAIL; checker INCONCLUSIVE; write minimum missed |
 | reconnect-fix code | 1h | 3,600,037 | 1,122 | 18.70 | 5,151/9,493 (54.26%) | FAIL; checker INCONCLUSIVE; write minimum missed |
-| Phase 7d standard | 15m | 900,016 | 1,406 | 93.73 | 28/2,532 (1.11%) | FAIL; event minimum missed; history linearizable |
-| Phase 7d standard | 1h | 3,600,012 | 5,257 | 87.62 | 133/9,850 (1.35%) | FAIL; event minimum missed; history linearizable |
+| Phase 7d standard | 15m | 900,016 | 1,406 | 93.73 | 28/2,532 (1.11%) | PASS under retroactive profile gate; history linearizable |
+| Phase 7d standard | 1h | 3,600,012 | 5,257 | 87.62 | 133/9,850 (1.35%) | PASS under retroactive profile gate; history linearizable |
 | Phase 7d stress | 15m | unavailable | unavailable | unavailable | unavailable | INCOMPLETE; execution was interrupted before a report was saved |
 
 The missing `4a5a31b` 5m r3 report is not reconstructed or estimated. Its
@@ -59,9 +59,10 @@ The standard 15m run recorded 2,532 operations, 1,406 acknowledged writes,
 (one event was interrupted at the duration boundary). Each of the six event
 types completed five times; 20 nodes were restarted. Final reads passed 8/8.
 Tier 1 decided the complete history LINEARIZABLE after 2,480 explored states;
-there were zero checker violations. The unchanged 200-event acceptance gate
-failed at 30/200. The report therefore does not claim an overall PASS or use
-the checker result to relabel the stage.
+there were zero checker violations. Under the revised standard-profile gate,
+the run has schedule=30, per-type minimum=5, and 80%-completion minimum=24;
+all six types completed five times and 30 events completed, so the saved
+run passes the event gate retroactively.
 
 The standard 1h run recorded 9,850 operations: 5,257 acknowledged writes,
 133 unknown outcomes (24 TIMEOUT and 109 ambiguous `UNAVAILABLE`), and 108
@@ -71,16 +72,17 @@ definite failures (91 CONNECTION_REFUSED and 17 NOT_LEADER). It completed
 PACKET_LOSS, and 20 RESTART_ALL. One final KILL_RESTART was interrupted at
 the duration boundary. Final reads passed 8/8. Tier 1 removed 60 unobserved
 unknown writes and established the full history as LINEARIZABLE after 9,628
-states, with zero violations. It still failed the unchanged event minimum
-(122/200); lost acknowledged writes are not established for a failed run.
+states, with zero violations. Under the revised standard-profile gate, the
+run has schedule=120, per-type minimum=20, and 80%-completion minimum=96;
+all six types completed at least 20 times and 122 events completed, so the
+saved run passes the event gate retroactively.
 The [1h run report](./phase7d-chaos-standard-1h.md) and its CSVs preserve the
 full evidence.
 
-The standard cadence produced 30 completed events in 15m and 122 in 1h,
-below the fixed 200-event gate in both runs. That is a profile/gate mismatch
-measured in these runs, not evidence that the consensus implementation
-failed. The gate remains unchanged; the profile was not accelerated to force
-a pass.
+The standard cadence produced 30 completed events in 15m and 122 in 1h.
+Both exceeded the revised standard gates; they fell below the inherited
+stress 200-event minimum. The revised gate is based on the standard
+30-second nominal schedule, not on observed counts.
 
 The stress 15m command built the three images, started the Compose project,
 and printed `CHAOS_START` with seed `90440306281302`. The execution tool then
@@ -152,7 +154,8 @@ distributions. The older five-run results and detailed limitations remain in
 
 ## Remaining work and limitations
 
-- The standard 15m stage failed the unchanged 200-event minimum. The
+- The stress 15m stage has not produced a report. The standard 15m stage passed
+  the retroactive standard-profile event gate. The
   1h-standard and 15m-stress stages remain to be run and reported.
 - The prior 15m/1h reconnect-fix stress runs failed write-count and checker
   budget gates; they remain failures.

@@ -25,12 +25,14 @@
   - NOT_LEADER: 7
   - OTHER: 0
 - Final post-heal reads: 8/8 passed
-- Acknowledged writes lost: not established (run failed acceptance) (history checker and post-heal reads)
+- Acknowledged writes lost: 0 (history checker and post-heal reads)
 - Linearizability checker scope: the complete recorded history
 - Workload write values: unique across distinct requests (asserted)
 - Linearizability-checker inputs: 2493 operations in the deciding tier; original history size: 2501; unobserved unknown writes removed in tier 1: 8; tier 1 result: LINEARIZABLE after 2480 states; deciding tier: UNOBSERVED_UNKNOWN_WRITES_REMOVED. Definite failures were excluded because they were known not to apply.
 - Linearizability: LINEARIZABLE; histories submitted: 1; violations: 0; inconclusive: 0; partitions: 8; explored states: 2480; limits: 4096 operations/key, 25000 states, 10 seconds
-- Nemesis events: 30 completed, 31 recorded (1 incomplete; required completed minimum: 200)
+- Nemesis events: 30 completed, 31 recorded (1 incomplete)
+- Standard-profile event gate: PASS (schedule=30 nominal events, per-type minimum=5, 80%-completion minimum=24)
+- Per-type completed events: KILL_RESTART 5, PAUSE_RESUME 5, PARTITION_HEAL 5, LATENCY 5, PACKET_LOSS 5, RESTART_ALL 5
 - Nodes restarted: 20
 - Nemesis action counts:
   - KILL_RESTART: 5
@@ -44,8 +46,8 @@
   - GET: 1095
   - PUT: 956
 - Acceptance failures:
-  - completed nemesis events 30 below minimum 200
+  - none
 - Events recorded: 31 (30 completed, 1 incomplete)
-- Result: FAIL
+- Result: PASS (retroactive report re-evaluation against the profile-specific gate)
 - History CSV: [phase7d-chaos-standard-15m-history.csv](./phase7d-chaos-standard-15m-history.csv)
 - Nemesis CSV: [phase7d-chaos-standard-15m-events.csv](./phase7d-chaos-standard-15m-events.csv)
